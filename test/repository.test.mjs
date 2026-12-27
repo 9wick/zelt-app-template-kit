@@ -10,7 +10,7 @@ import { bind, clock, open, provide } from 'domain-rules';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import { repositoryPlugin } from 'zelt-app-template-kit/codegen';
-import { bookRules, findBook, unchangedVersionRules } from './fixture/src/domain.ts';
+import { bookRules, findBook, newBookId, unchangedVersionRules } from './fixture/src/domain.ts';
 import * as schema from './fixture/src/infra/db/schema.ts';
 import { DrizzleService } from './fixture/src/infra/db/drizzle.service.ts';
 import { IdService } from './fixture/src/infra/id.service.ts';
@@ -49,7 +49,11 @@ test('generated repositories in a consumer application', async (t) => {
   const memory = new RepositoryMemory();
   const repo = (client) => new BookRepository(new IdService(), new DrizzleService(client), memory);
   const books = repo(db);
-  const providers = [provide(clock, Date.now), provide(findBook, (id) => books.findById(id))];
+  const providers = [
+    provide(clock, Date.now),
+    provide(findBook, (id) => books.findById(id)),
+    provide(newBookId, () => books.newId()),
+  ];
   const { book } = bind([bookRules], { providers });
   const create = async (title, pages = []) =>
     Result.unwrap(await book.create({ input: { title, pages }, actor: {} })).persistable;
