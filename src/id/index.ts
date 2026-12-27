@@ -1,14 +1,21 @@
 import * as v from 'valibot';
-import { idDigits, idStart } from './format.js';
+import { idDigits, idFormat } from './format.js';
 
 export { idDigits };
 
-const length = idDigits.timestamp + idDigits.counter + idDigits.random;
-
 export const createIdSchemas = <Model extends string>(prefixes: Readonly<Record<Model, string>>) => {
+  const starts = Object.values<string>(prefixes).map(prefix => idFormat(prefix).start);
+  for (const [index, start] of starts.entries()) {
+    const overlap = starts.find((other, i) =>
+      i !== index && other.startsWith(start) && /^[0-9a-z]*$/.test(other.slice(start.length))
+    );
+    if (overlap) throw new RangeError(`Overlapping ID starts: "${start}" and "${overlap}"`);
+  }
+
   const idPattern = (model: Model) => {
-    const start = idStart(prefixes[model]).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return `^${start}[0-9a-z]{${length}}$`;
+    const { start, bodyLength } = idFormat(prefixes[model]);
+    const escaped = start.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return `^${escaped}[0-9a-z]{${bodyLength}}$`;
   };
 
   const entityId = <M extends Model>(model: M) => {
