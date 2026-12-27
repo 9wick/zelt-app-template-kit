@@ -80,3 +80,23 @@ test('concurrent batches are isolated and detached tasks lose access after failu
   assert.equal(await detached, undefined);
   assert.throws(() => memory.cacheMany('book', []), /MISSING_REPOSITORY_SCOPE/);
 });
+
+test('detached work cannot read staged or cached rows after a successful batch', async () => {
+  const memory = createMemory();
+  const { persistable } = Result.unwrap(
+    await domain.book.create({ input: { title: 'new' }, actor: {} }),
+  );
+  const { promise, resolve } = Promise.withResolvers();
+  const { detached } = await memory.withScope(async () => {
+    Result.unwrap(memory.stage('book', persistable));
+    memory.cacheMany('book', [{ id: '2', title: 'cached' }]);
+    return {
+      detached: promise.then(() => [
+        memory.findBy('book', { id: '1' }),
+        memory.findBy('book', { id: '2' }),
+      ]),
+    };
+  });
+  resolve();
+  assert.deepEqual(await detached, [undefined, undefined]);
+});
