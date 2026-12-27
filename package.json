@@ -1,0 +1,62 @@
+{
+  "name": "zelt-app-template-kit",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Repository generation and memory staging for Zelt app templates",
+  "repository": "github:9wick/zelt-app-template-kit",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    "./codegen": "./dist/codegen/index.js",
+    "./metadata": "./dist/metadata/index.js",
+    "./memory": "./dist/memory/index.js",
+    "./child-table": "./dist/child-table/index.js",
+    "./save-failure": "./dist/save-failure/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "pnpm build && node --test test/*.test.mjs",
+    "prepack": "pnpm build"
+  },
+  "peerDependencies": {
+    "@praha/byethrow": "0.13.0",
+    "@zeltjs/core": "0.15.0-canary.4",
+    "domain-rules": "0.2.2-beta.2",
+    "drizzle-metadata": "0.0.1",
+    "drizzle-orm": "0.45.4",
+    "@zeltjs/cli": "0.15.0-canary.4"
+  },
+  "peerDependenciesMeta": {
+    "@praha/byethrow": {
+      "optional": true
+    },
+    "@zeltjs/core": {
+      "optional": true
+    },
+    "domain-rules": {
+      "optional": true
+    },
+    "drizzle-metadata": {
+      "optional": true
+    },
+    "drizzle-orm": {
+      "optional": true
+    },
+    "@zeltjs/cli": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@praha/byethrow": "0.13.0",
+    "@zeltjs/core": "0.15.0-canary.4",
+    "domain-rules": "0.2.2-beta.2",
+    "drizzle-metadata": "0.0.1",
+    "drizzle-orm": "0.45.4",
+    "@types/node": "26.6.12",
+    "@zeltjs/cli": "0.15.0-canary.4",
+    "typescript": "6.0.3",
+    "valibot": "1.6.0"
+  },
+  "packageManager": "pnpm@10.26.0"
+}
