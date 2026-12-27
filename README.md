@@ -1,12 +1,14 @@
 # zelt-app-template-kit
 
-[Zelt アプリテンプレート](https://github.com/9wick/zelt-drizzle-domainrules-graphql-template) の Repository 生成と永続化を支える Node.js 向け ESM パッケージです。公開バージョンは全機能で共通です。ルートからの一括 export はなく、利用する機能を直接 import します。
+[Zelt アプリテンプレート](https://github.com/9wick/zelt-drizzle-domainrules-graphql-template) の ID 採番、Repository 生成と永続化を支える Node.js 向け ESM パッケージです。公開バージョンは全機能で共通です。ルートからの一括 export はなく、利用する機能を直接 import します。
 
 | サブパス | 提供する機能 | 利用側で用意するパッケージ |
 | --- | --- | --- |
 | `/codegen` | Zelt の `repositoryPlugin` | `@zeltjs/cli`, `drizzle-metadata`, `drizzle-orm` |
 | `/repository` | 生成コードが使う子行の読み込みと差分更新、制約エラーの変換、楽観ロックの競合エラー | `drizzle-orm`, `drizzle-metadata`, `postgres`, `@praha/byethrow` |
 | `/repository/metadata` | Drizzle の `.meta()` と Repository 用の型拡張 | `drizzle-metadata`, `drizzle-orm` |
+| `/id` | モデル別の ID 検証、ブランド型、DB 制約用の正規表現 | `valibot` |
+| `/id/generator` | Node.js 用の ID 採番 | `valibot` |
 | `/version` | 楽観ロック用の `VersionSchema` と保存ルール `advanceVersion` | `domain-rules`, `@praha/byethrow`, `valibot` |
 | `/memory` | `createRepositoryMemory` による未保存変更とキャッシュの管理 | `domain-rules`, `@praha/byethrow` |
 
@@ -37,7 +39,37 @@ repositoryPlugin({ schema })
 export { RepositoryMemory } from '../../generated/repository-models';
 ```
 
-生成先と import 先はテンプレートの規約に固定しています。生成コードは `@app/domain` と `@app/domain/id`、`@zeltjs/core`、Valibot、上表のランタイムに依存します。アプリには `src/infra/db/` の schema、DrizzleService、database-error の toServerError と violatedConstraint、`src/infra/id.service.ts` の IdService、`src/shared/server-error.ts` の Panic を残します。ID 採番、制約と業務エラーの対応、検索条件、トランザクション境界はアプリが決めます。
+生成先と import 先はテンプレートの規約に固定しています。生成コードは `@app/domain` と `@app/domain/id`、`@zeltjs/core`、Valibot、上表のランタイムに依存します。アプリには `src/infra/db/` の schema、DrizzleService、database-error の toServerError と violatedConstraint、`src/infra/id.service.ts` の IdService、`src/shared/server-error.ts` の Panic を残します。ID の接頭辞、制約と業務エラーの対応、検索条件、トランザクション境界はアプリが決めます。
+
+## ID の定義と採番
+
+テンプレートの `packages/domain/src/id.ts` には既存の `idPrefix` を全モデル分残します。モデルごとに異なる接頭辞を指定してください。以下は2モデルの例です。
+
+```ts
+import { createIdSchemas } from 'zelt-app-template-kit/id';
+
+export { idDigits } from 'zelt-app-template-kit/id';
+export const idPrefix = { room: 'rom_', article: 'art_' } as const;
+export type IdModel = keyof typeof idPrefix;
+export const { entityId, idPattern } = createIdSchemas(idPrefix);
+```
+
+`entityId('room')` は入力用の `id`、新規採番用の `issued`、保存済みの `existed`、新規と保存済みの両方を受ける `assigned` を返します。新規と保存済みは型で区別し、文字列の検証には同じ `idPattern('room')` を使います。
+
+`server/src/infra/id.service.ts` では、サービスごとに採番関数を1つ作ります。
+
+```ts
+import { idPrefix } from '@app/domain';
+import { Injectable } from '@zeltjs/core';
+import { createIdGenerator } from 'zelt-app-template-kit/id/generator';
+
+@Injectable()
+export class IdService {
+  readonly next = createIdGenerator(idPrefix);
+}
+```
+
+`next('room')` は `rom_c` に36進数の時刻9桁、カウンター3桁、乱数13桁を続けた ID を返します。同じ採番関数を使う限り、同一モデルの ID は時計が戻った場合やカウンターがあふれた場合も辞書順に増えます。
 
 ## DB 制約と業務エラー
 

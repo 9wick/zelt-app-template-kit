@@ -9,6 +9,8 @@
   ],
   "exports": {
     "./codegen": "./dist/codegen/index.js",
+    "./id": "./dist/id/index.js",
+    "./id/generator": "./dist/id/generator.js",
     "./repository": "./dist/repository/index.js",
     "./repository/metadata": "./dist/repository/metadata.js",
     "./memory": "./dist/memory/index.js",

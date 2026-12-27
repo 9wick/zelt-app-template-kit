@@ -1,3 +1,4 @@
-import * as v from 'valibot';
+import { createIdSchemas } from 'zelt-app-template-kit/id';
 
-export const entityId = (_model: 'book') => ({ existed: v.string() });
+export const idPrefix = { book: 'bok_' } as const;
+export const { entityId } = createIdSchemas(idPrefix);
