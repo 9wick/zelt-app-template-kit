@@ -4,17 +4,16 @@
 
 | サブパス | 提供する機能 | 利用側で用意するパッケージ |
 | --- | --- | --- |
-| `/metadata` | Drizzle の `.meta()` と Repository 用の型拡張 | `drizzle-metadata`, `drizzle-orm` |
 | `/codegen` | Zelt の `repositoryPlugin` | `@zeltjs/cli`, `drizzle-metadata`, `drizzle-orm` |
+| `/repository` | 生成コードが使う子行の読み込みと差分更新、制約エラーの変換、楽観ロックの競合エラー | `drizzle-orm`, `drizzle-metadata`, `postgres`, `@praha/byethrow` |
+| `/repository/metadata` | Drizzle の `.meta()` と Repository 用の型拡張 | `drizzle-metadata`, `drizzle-orm` |
 | `/memory` | `createRepositoryMemory` による未保存変更とキャッシュの管理 | `domain-rules`, `@praha/byethrow` |
-| `/child-table` | `childTable` による PostgreSQL の子行の読み込みと差分更新 | `drizzle-orm`, `drizzle-metadata`, `postgres` |
-| `/save-failure` | `createConstraintFailure` による制約エラーの変換と `versionConflict` | `@praha/byethrow` |
 
 各機能の peer は optional です。使用する機能に必要なものをアプリ側でインストールしてください。生成された Repository は実行時にもこのキットを使用するため、キットをサーバーの `dependencies` に追加します。
 
 ## テンプレートへの組み込み
 
-スキーマを定義するファイルで `import 'zelt-app-template-kit/metadata'` を読み込みます。対象テーブルには `.meta({ repository: true })`、主キーの `id`、更新可能な非 null 数値の `version` が必要です。子テーブルでは親への外部キーに `.meta({ repositoryChild: { field: 'items', select: 'row' } })` を指定します。
+スキーマを定義するファイルで `import 'zelt-app-template-kit/repository/metadata'` を読み込みます。対象テーブルには `.meta({ repository: true })`、主キーの `id`、更新可能な非 null 数値の `version` が必要です。子テーブルでは親への外部キーに `.meta({ repositoryChild: { field: 'items', select: 'row' } })` を指定します。
 
 `server/zelt.config.ts` で、生成コードに依存するプラグインより先に登録します。
 
@@ -23,8 +22,10 @@ import { repositoryPlugin } from 'zelt-app-template-kit/codegen';
 import * as schema from './src/infra/db/schema';
 
 // defineConfig の plugins 配列に追加
-repositoryPlugin(schema)
+repositoryPlugin({ schema })
 ```
+
+すべての Repository に `delete()` を生成します。呼び出しには domain-rules の `Deletable` が必要です。削除時に ID とバージョンを照合し、対象行がなければ `CONFLICT` を返します。
 
 `zelt build` で次のファイルを生成します。
 

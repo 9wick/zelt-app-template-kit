@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Result } from '@praha/byethrow';
-import { createConstraintFailure } from 'zelt-app-template-kit/save-failure';
+import { createConstraintFailure } from 'zelt-app-template-kit/repository';
 
 test('only mapped constraints become domain failures', () => {
   const failure = createConstraintFailure({

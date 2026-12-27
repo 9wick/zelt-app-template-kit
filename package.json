@@ -9,10 +9,9 @@
   ],
   "exports": {
     "./codegen": "./dist/codegen/index.js",
-    "./metadata": "./dist/metadata/index.js",
-    "./memory": "./dist/memory/index.js",
-    "./child-table": "./dist/child-table/index.js",
-    "./save-failure": "./dist/save-failure/index.js"
+    "./repository": "./dist/repository/index.js",
+    "./repository/metadata": "./dist/repository/metadata.js",
+    "./memory": "./dist/memory/index.js"
   },
   "scripts": {
     "build": "tsc",

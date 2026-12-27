@@ -1,0 +1,367 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import type { ZeltPlugin } from '@zeltjs/cli';
+import { getMeta } from 'drizzle-metadata';
+import { getTableColumns, getTableName, is } from 'drizzle-orm';
+import { getTableConfig, PgTable } from 'drizzle-orm/pg-core';
+
+import type { RepositoryChild } from '../repository/metadata.js';
+
+function describeChild(table: PgTable, binding: string) {
+  const columns = Object.entries(getTableColumns(table));
+  const owners = columns.flatMap(([owner, column]) => {
+    const mapping = getMeta(column)?.repositoryChild;
+    return mapping ? [{ owner, column, mapping }] : [];
+  });
+  const ownerEntry = owners[0];
+  if (!ownerEntry) return [];
+  const { owner, column, mapping } = ownerEntry;
+  const { field } = mapping;
+  const { foreignKeys, primaryKeys, uniqueConstraints } = getTableConfig(table);
+  const ref = foreignKeys
+    .map((fk) => fk.reference())
+    .find((fk) => fk.columns.length === 1 && fk.columns[0] === column);
+  if (
+    owners.length !== 1 ||
+    !ref ||
+    !column.notNull ||
+    !getMeta(ref.foreignTable)?.repository ||
+    ref.foreignColumns[0] !== getTableColumns(ref.foreignTable)['id'] ||
+    getMeta(table)?.repository ||
+    !/^[a-z][a-zA-Z0-9]*$/.test(field)
+  ) {
+    throw new Error(`${binding}.${owner} must reference one repository parent by id`);
+  }
+  const primary =
+    primaryKeys[0]?.columns ?? columns.map(([, col]) => col).filter((col) => col.primary);
+  const keys = primary.map((col) => {
+    const entry = columns.find(([, c]) => c.name === col.name);
+    if (!entry) throw new Error(`Unknown child primary key ${binding}.${col.name}`);
+    return entry[0];
+  });
+  if (!keys.length) throw new Error(`${binding} needs a primary key for child updates`);
+  const fields = describeFields(table, binding, owner);
+  const projection = childProjection(binding, mapping, fields);
+  return [
+    {
+      parent: ref.foreignTable,
+      binding,
+      owner,
+      field,
+      keys,
+      projection,
+      one:
+        (keys.length === 1 && keys[0] === owner) ||
+        column.isUnique ||
+        uniqueConstraints.some(
+          ({ columns }) => columns.length === 1 && columns[0]?.name === column.name,
+        ),
+      constraintErrors: getMeta(table)?.constraintErrors,
+    },
+  ];
+}
+
+function childProjection(
+  binding: string,
+  { field, select }: RepositoryChild,
+  fields: ReturnType<typeof describeFields>,
+) {
+  if (select === 'row') {
+    return {
+      read: `({ ${fields.map((f) => f.read).join(', ')} })`,
+      write: fields.map((f) => `${f.key}: ${f.encode('item.' + f.key)}`).join(', '),
+    };
+  }
+  const [column] = fields;
+  if (!column || fields.length !== 1 || column.key !== select?.column) {
+    throw new Error(`${binding}.${field} must select 'row' or its only mapped column`);
+  }
+  return { read: column.readValue, write: `${column.key}: ${column.encode('item')}` };
+}
+
+type Child = ReturnType<typeof describeChild>[number];
+
+function childMapping(child: Child, type: string) {
+  const { binding, owner, field, keys, projection, one } = child;
+  const itemType = one
+    ? `NonNullable<Domain.${type}['${field}']>`
+    : `Domain.${type}['${field}'][number]`;
+  return `const ${binding}Child = childTable(schema.${binding}, '${owner}', ${JSON.stringify(keys)},
+    row => ${projection.read},
+    (parentId, item: ${itemType}) => ({ ${owner}: parentId, ${projection.write} }),
+  );`;
+}
+
+function syncChild(child: Child) {
+  const previous = child.one
+    ? `pre?.${child.field} == null ? [] : [pre.${child.field}]`
+    : `pre?.${child.field} ?? []`;
+  return `await ${child.binding}Child.sync(client, next.id, ${previous}, ${items(child, 'next')});`;
+}
+
+function insertChildren(child: Child) {
+  const name = `${child.binding}Child`;
+  return `await ${name}.insert(client, models.flatMap(model =>
+        (${items(child, 'model')}).map(item => ${name}.write(model.id, item))));`;
+}
+
+function items(child: Child, model: string) {
+  const field = `${model}.${child.field}`;
+  return child.one ? `${field} == null ? [] : [${field}]` : field;
+}
+
+function describeFields(table: PgTable, binding: string, excluded: string) {
+  return Object.entries(getTableColumns(table))
+    .filter(([key]) => ![excluded, 'createdAt', 'updatedAt'].includes(key))
+    .map(([key, column]) => {
+      const meta = getMeta(column);
+      const millis = meta?.repositoryCodec === 'epochMillis';
+      if (millis && (column.dataType !== 'date' || !column.notNull)) {
+        throw new Error(`${binding}.${key} requires a non-null Date for epochMillis`);
+      }
+      const readValue = `row.${key}${millis ? '.getTime()' : ''}`;
+      const encode = (expr: string) => (millis ? `new Date(${expr})` : expr);
+      return {
+        key,
+        readValue,
+        encode,
+        read: `${key}: ${readValue}`,
+        write: `${key}: ${encode('next.' + key)}`,
+        insertOnly: meta?.repositoryInsertOnly,
+      };
+    });
+}
+
+function describeTable(table: PgTable, binding: string, children: readonly Child[]) {
+  const name = getTableName(table).replace(/_([a-z])/g, (_, letter: string) =>
+    letter.toUpperCase(),
+  );
+  const columns = getTableColumns(table);
+  if (
+    !/^[a-z][a-zA-Z0-9]*$/.test(name) ||
+    !columns['id']?.primary ||
+    columns['version']?.dataType !== 'number' ||
+    !columns['version'].notNull ||
+    getMeta(columns['version'])?.repositoryInsertOnly
+  ) {
+    throw new Error(
+      `Repository ${binding} requires a model name, primary id and writable, non-null numeric version`,
+    );
+  }
+  const fields = describeFields(table, binding, 'id');
+  const keys = new Set(Object.keys(columns));
+  const constraintErrors = { ...getMeta(table)?.constraintErrors };
+  for (const child of children) {
+    if (keys.has(child.field))
+      throw new Error(`Duplicate repository field ${binding}.${child.field}`);
+    keys.add(child.field);
+    for (const [constraint, code] of Object.entries(child.constraintErrors ?? {})) {
+      if (Object.hasOwn(constraintErrors, constraint))
+        throw new Error(`Duplicate constraint mapping ${binding}.${constraint}`);
+      constraintErrors[constraint] = code;
+    }
+  }
+  return {
+    binding,
+    children,
+    name,
+    type: name.charAt(0).toUpperCase() + name.slice(1),
+    fields,
+    constraintErrors,
+  };
+}
+
+type Model = ReturnType<typeof describeTable>;
+
+function repository({ binding, name, type, fields, children, constraintErrors }: Model) {
+  const table = `schema.${binding}`;
+  const client = children.length ? 'this.db.transactionClient' : 'this.db.client';
+  const selections = [
+    ...fields.map((f) => `${f.key}: ${table}.${f.key}`),
+    ...children.map((c) => `${c.field}: ${c.binding}Child.select(${table}.id)`),
+  ];
+  const reads = [
+    ...fields.map((f) => f.read),
+    ...children.map((c) => `${c.field}: row.${c.field}${c.one ? '[0] ?? null' : ''}`),
+  ];
+  const update = fields.filter((f) => !f.insertOnly).map((f) => f.write);
+  const insert = fields.filter((f) => f.insertOnly).map((f) => f.write);
+  const hasConstraints = Object.keys(constraintErrors).length > 0;
+  const constraintError = hasConstraints
+    ? `Result.InferFailure<typeof ${name}SaveFailure>`
+    : 'never';
+  const failure = hasConstraints
+    ? `return constraintFailure(error, operation, ${JSON.stringify(constraintErrors)} satisfies ConstraintErrors<BoundDomain<[typeof Domain.${name}Rules]>['${name}']['upsert']>);`
+    : `throw toServerError(error, operation);`;
+  return `
+${children.map((child) => childMapping(child, type)).join('\n')}
+const ${name}Ids = entityId('${name}');
+const ${name}SaveFailure = (error: unknown, operation = '${name}.save') => { ${failure} };
+const ${name}Values = (next: Domain.${type}) => ({ ${update.join(', ')} });
+const ${name}Insert = (next: Domain.${type}) => ({
+  ${['id: next.id', `...${name}Values(next)`, ...insert].join(', ')}
+});
+
+@Injectable()
+export class ${type}Repository {
+  constructor(
+    private readonly ids = inject(IdService),
+    private readonly db = inject(DrizzleService),
+    private readonly memory = inject(RepositoryMemory),
+  ) {}
+
+  newId(): Result.Result<Domain.${type}IdNew, never> {
+    return Result.succeed(this.ids.next('${name}'));
+  }
+
+  async findById(id: Domain.${type}Id): Result.ResultAsync<Domain.Existing${type} | null, never> {
+    const [row] = await this.findByIds([id]);
+    return Result.succeed(row ?? null);
+  }
+
+  async findByIds(ids: readonly Domain.${type}Id[]): Promise<readonly Domain.Existing${type}[]> {
+    const found: Domain.Existing${type}[] = [];
+    const missing: Domain.${type}Id[] = [];
+    for (const id of new Set(ids)) {
+      const hit = this.memory.findBy('${name}', { id });
+      if (hit) found.push({ ...hit, id: v.parse(${name}Ids.existed, hit.id) });
+      else missing.push(id);
+    }
+    if (missing.length) {
+      const rows = await this.db.client.select({
+        id: ${table}.id, ${selections.join(', ')}
+      }).from(${table}).where(inArray(${table}.id, missing));
+      for (const row of rows) {
+        found.push({ id: v.parse(${name}Ids.existed, row.id), ${reads.join(', ')} });
+      }
+    }
+    return found;
+  }
+
+  save(change: Persistable<typeof Domain.${name}, 'create'>): Result.ResultAsync<void, ${constraintError}>;
+  save(change: Persistable<typeof Domain.${name}, 'create' | 'update'>): Result.ResultAsync<void,
+    typeof versionConflict | ${constraintError}>;
+  async save(change: Persistable<typeof Domain.${name}, 'create' | 'update'>) {
+    const { pre, next } = open(change);
+    const client = ${client};
+    try {
+      if (pre === null) {
+        await client.insert(${table}).values(${name}Insert(next));
+      } else {
+        const result = await client.update(${table}).set(${name}Values(next))
+          .where(and(eq(${table}.id, next.id), eq(${table}.version, pre.version)));
+        if (!result.count) return Result.fail(versionConflict);
+      }
+      ${children.map(syncChild).join('\n      ')}
+      this.memory.invalidate('${name}', next.id);
+      return Result.succeed();
+    } catch (error) {
+      return ${name}SaveFailure(error);
+    }
+  }
+
+  async delete(change: Deletable<typeof Domain.${name}>): Result.ResultAsync<void, typeof versionConflict | ${constraintError}> {
+    const { pre } = open(change);
+    try {
+      const result = await this.db.client.delete(${table})
+        .where(and(eq(${table}.id, pre.id), eq(${table}.version, pre.version)));
+      if (!result.count) return Result.fail(versionConflict);
+      this.memory.invalidate('${name}', pre.id);
+      return Result.succeed();
+    } catch (error) {
+      return ${name}SaveFailure(error, '${name}.delete');
+    }
+  }
+
+  async insertMany(changes: readonly Persistable<typeof Domain.${name}, 'create'>[]) {
+    if (!changes.length) return Result.succeed();
+    const client = ${client};
+    const models = changes.map(change => open(change).next);
+    try {
+      await client.insert(${table}).values(models.map(${name}Insert));
+      ${children.map(insertChildren).join('\n      ')}
+      for (const row of models) this.memory.invalidate('${name}', row.id);
+      return Result.succeed();
+    } catch (error) {
+      return ${name}SaveFailure(error);
+    }
+  }
+}
+`;
+}
+
+export function repositoryPlugin({ schema }: { schema: Record<string, unknown> }): ZeltPlugin {
+  return {
+    name: 'drizzle-repository',
+    async preBuild(context) {
+      const tables = Object.entries(schema).flatMap(([binding, table]) =>
+        is(table, PgTable) ? [{ binding, table }] : [],
+      );
+      const children = tables.flatMap(({ binding, table }) => describeChild(table, binding));
+      for (const child of children) {
+        if (!tables.some(({ table }) => table === child.parent))
+          throw new Error(`Missing repository parent for ${child.binding}`);
+      }
+      const models = tables
+        .filter(({ table }) => getMeta(table)?.repository)
+        .map(({ binding, table }) =>
+          describeTable(
+            table,
+            binding,
+            children.filter((child) => child.parent === table),
+          ),
+        );
+      const out = resolve(context.cwd, 'src/generated');
+      await mkdir(out, { recursive: true });
+      async function emit(file: string, body: string) {
+        const path = resolve(out, file);
+        context.registerGeneratedFile(path);
+        await writeFile(
+          path,
+          `// Generated by zelt build. Do not edit.\nimport type * as Domain from '@app/domain';\n${body}`,
+        );
+      }
+      await emit(
+        'repository-models.ts',
+        `
+import { Injectable } from '@zeltjs/core';
+import { createRepositoryMemory } from 'zelt-app-template-kit/memory';
+import { Panic } from '../shared/server-error';
+
+export type Models = { ${models.map((m) => `${m.name}: typeof Domain.${m.name}`).join('; ')} };
+export type Keys = { ${models.map((m) => `${m.name}: Domain.${m.type}Id`).join('; ')} };
+const createIndexes = () => ({ ${models.map((m) => `${m.name}: new Map<Domain.${m.type}Id, Domain.${m.type}>()`).join(', ')} });
+@Injectable()
+export class RepositoryMemory {
+  private readonly memory = createRepositoryMemory<Models, Keys>(createIndexes, Panic);
+  readonly withScope = this.memory.withScope;
+  readonly stage = this.memory.stage;
+  readonly cacheMany = this.memory.cacheMany;
+  readonly findBy = this.memory.findBy;
+  readonly staged = this.memory.staged;
+  readonly invalidate = this.memory.invalidate;
+}
+`,
+      );
+      await emit(
+        'repositories.ts',
+        `
+import { entityId } from '@app/domain/id';
+import { Result } from '@praha/byethrow';
+import { Injectable, inject } from '@zeltjs/core';
+import { open, type Domain as BoundDomain, type Deletable, type Persistable } from 'domain-rules';
+import { and, eq, inArray } from 'drizzle-orm';
+import * as v from 'valibot';
+import { toServerError, violatedConstraint } from '../infra/db/database-error';
+import { DrizzleService } from '../infra/db/drizzle.service';
+import * as schema from '../infra/db/schema';
+import { IdService } from '../infra/id.service';
+import { childTable, type ConstraintErrors, createConstraintFailure, versionConflict } from 'zelt-app-template-kit/repository';
+import { RepositoryMemory } from './repository-models';
+const constraintFailure = createConstraintFailure({ toServerError, violatedConstraint });
+${models.map(repository).join('\n')}`,
+      );
+      return undefined;
+    },
+  };
+}

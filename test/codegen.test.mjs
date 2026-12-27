@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { integer, pgTable, text } from 'drizzle-orm/pg-core';
-import 'zelt-app-template-kit/metadata';
+import 'zelt-app-template-kit/repository/metadata';
 import { repositoryPlugin } from 'zelt-app-template-kit/codegen';
 
 async function output(t) {
@@ -28,7 +28,7 @@ test('generates repositories and memory for the selected aggregates only', async
     label: text().primaryKey(),
   });
   const context = await output(t);
-  await repositoryPlugin({ books, authors, tags }).preBuild(context);
+  await repositoryPlugin({ schema: { books, authors, tags } }).preBuild(context);
   const read = async (name) => {
     const path = resolve(context.cwd, 'src/generated', name);
     assert.ok(context.files.has(path));
@@ -36,6 +36,7 @@ test('generates repositories and memory for the selected aggregates only', async
   };
   const repositories = await read('repositories.ts');
   assert.match(repositories, /export class LibraryBookRepository/);
+  assert.match(repositories, /delete\(change: Deletable<typeof Domain.libraryBook>\)/);
   assert.doesNotMatch(repositories, /class (Author|Tag)Repository/);
   const memory = await read('repository-models.ts');
   assert.match(memory, /export class RepositoryMemory/);
@@ -48,7 +49,7 @@ test('rejects a nullable version before emitting any files', async (t) => {
   });
   const context = await output(t);
   await assert.rejects(
-    repositoryPlugin({ books }).preBuild(context),
+    repositoryPlugin({ schema: { books } }).preBuild(context),
     /books.*non-null numeric version/,
   );
   assert.equal(context.files.size, 0);

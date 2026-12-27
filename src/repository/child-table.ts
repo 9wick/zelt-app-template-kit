@@ -4,7 +4,7 @@ import { and, eq, getTableColumns, or, sql } from 'drizzle-orm';
 import type { PgColumn, PgTable, PgInsertValue, PgUpdateSetSource } from 'drizzle-orm/pg-core';
 
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
-import type {} from '../metadata/index.js';
+import type {} from './metadata.js';
 
 type Database = Pick<PostgresJsDatabase, 'insert' | 'update' | 'delete'>;
 
