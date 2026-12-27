@@ -5,6 +5,7 @@
 | サブパス | 提供する機能 | 利用側で用意するパッケージ |
 | --- | --- | --- |
 | `/codegen` | Zelt の `repositoryPlugin` | `@zeltjs/cli`, `drizzle-metadata`, `drizzle-orm` |
+| `/db` | Result によるロールバック、トランザクション境界の検証、PostgreSQL エラー分類 | `@praha/byethrow`, `postgres` |
 | `/repository` | 生成コードが使う子行の読み込みと差分更新、制約エラーの変換、楽観ロックの競合エラー | `drizzle-orm`, `drizzle-metadata`, `postgres`, `@praha/byethrow` |
 | `/repository/metadata` | Drizzle の `.meta()` と Repository 用の型拡張 | `drizzle-metadata`, `drizzle-orm` |
 | `/id` | モデル別の ID 検証、ブランド型、DB 制約用の正規表現 | `valibot` |
@@ -70,6 +71,40 @@ export class IdService {
 ```
 
 `next('room')` は `rom_c` に36進数の時刻9桁、カウンター3桁、乱数13桁を続けた ID を返します。同じ採番関数を使う限り、同一モデルの ID は時計が戻った場合やカウンターがあふれた場合も辞書順に増えます。
+
+## トランザクションと DB エラー
+
+テンプレートの `DrizzleService` では、接続管理と Zelt のトランザクション管理を維持し、次の3箇所で kit を使います。
+
+```ts
+import { rejectNestedTransaction, requireTransaction, withResultTransaction } from 'zelt-app-template-kit/db';
+
+// DrizzleService 内
+transaction<T>(client: Database, fn: (tx: Database) => Promise<T>): Promise<T> {
+  rejectNestedTransaction(client, this.ready.client, Panic);
+  return client.transaction(fn);
+}
+
+withResultTransaction<T, E>(fn: () => Result.ResultMaybeAsync<T, E>): Result.ResultAsync<T, E> {
+  return withResultTransaction((run) => this.withTransaction(run), fn);
+}
+
+get transactionClient(): Database {
+  return requireTransaction(this.client, this.ready.client, Panic);
+}
+```
+
+`withResultTransaction` はコールバックの成功時にコミットし、`Result.fail` の場合はロールバック後に元の Failure を返します。例外は呼び出し元に伝わります。第1引数にはコールバックの例外でロールバックし、その例外を再送出する関数を渡してください。
+
+境界の検証には、トランザクション中だけ通常のクライアントと異なるインスタンスを返す仕組みが必要です。ネスト時には `NESTED_TRANSACTION`、トランザクション外での `transactionClient` 取得時には `MISSING_TRANSACTION` をアプリの `Panic` に渡します。
+
+`src/infra/db/database-error.ts` からは `export { violatedConstraint } from 'zelt-app-template-kit/db'` で制約名の取得を再公開できます。`toServerError` では既存のサーバーエラーをそのまま返し、それ以外に `classifyDatabaseError(error)` を使います。postgres.js のエラーと Drizzle が `cause` に格納したエラーを扱えます。
+
+| 分類結果 | テンプレート側の扱い |
+| --- | --- |
+| `DB_CONFLICT` / `DB_UNAVAILABLE` | `kind` と `code` を `TemporaryServerError` に渡す |
+| `CONSTRAINT_VIOLATION` | 業務エラーに対応しなかった場合は `code` を `sqlstate` として、`constraint` とともに `UNMAPPED_CONSTRAINT_VIOLATION` の Panic に渡す |
+| `undefined` | `UNCLASSIFIED` の Panic に変換する |
 
 ## DB 制約と業務エラー
 
