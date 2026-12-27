@@ -43,16 +43,3 @@ export { RepositoryMemory } from '../../generated/repository-models';
 `createRepositoryMemory<Models, Keys>(createIndexes, Panic)` にモデル名から domain-rules のモデル型への対応、同じ名前から ID 型への対応を渡します。`createIndexes` は呼び出しごとにモデル別の新しい Map を返します。`Panic` はスコープの誤用や新規 ID 衝突を受け取るエラーコンストラクタです。
 
 `withScope` 内で `cacheMany` に取得済みの行を渡し、`stage` に検証済みの Persistable を渡します。`findBy` は未保存変更、キャッシュの順に検索し、見つからなければ undefined を返します。DB への問い合わせと保存後の `invalidate` は生成された Repository が行います。スコープを抜けると変更とキャッシュは破棄されます。
-
-## 開発
-
-Node.js 24 と pnpm 10.26.0 を使用します。
-
-```sh
-pnpm install --frozen-lockfile
-pnpm test
-```
-
-`pnpm test` は TypeScript をビルドし、Node.js のテストランナーで `test/*.test.mjs` を実行します。テストはこの命名規則で追加してください。GitHub Actions でもプルリクエストの作成・更新時と `main` への push 時に同じ手順を実行します。
-
-`pnpm pack` はビルド後に配布用 tarball を作成します。
