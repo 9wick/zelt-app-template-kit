@@ -2,14 +2,14 @@
 
 ## ビルドとテスト
 
-Node.js 24 と pnpm 10.26.0 を使用します。
+Node.js 24 と pnpm 10.26.0 を使用します。統合テストには Docker が必要です。Testcontainers がテスト用の PostgreSQL 17.2 を起動し、終了時に破棄します。
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm test
 ```
 
-`pnpm test` は TypeScript をビルドし、Node.js のテストランナーで `test/*.test.mjs` を実行します。テストはこの命名規則で追加してください。GitHub Actions でもプルリクエストの作成・更新時と `main` への push 時に同じ手順を実行します。
+`pnpm test` は TypeScript をビルドし、Node.js のテストランナーで `test/*.test.mjs` を実行します。統合テストではテスト用アプリに Repository を生成し、型チェックと実 DB での動作確認を行います。テストはこの命名規則で追加してください。GitHub Actions でもプルリクエストの作成・更新時と `main` への push 時に同じ手順を実行します。
 
 `pnpm pack` はビルド後に配布用 tarball を作成します。
 

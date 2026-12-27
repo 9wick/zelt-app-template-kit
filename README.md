@@ -7,6 +7,7 @@
 | `/codegen` | Zelt の `repositoryPlugin` | `@zeltjs/cli`, `drizzle-metadata`, `drizzle-orm` |
 | `/repository` | 生成コードが使う子行の読み込みと差分更新、制約エラーの変換、楽観ロックの競合エラー | `drizzle-orm`, `drizzle-metadata`, `postgres`, `@praha/byethrow` |
 | `/repository/metadata` | Drizzle の `.meta()` と Repository 用の型拡張 | `drizzle-metadata`, `drizzle-orm` |
+| `/version` | 楽観ロック用の `VersionSchema` と保存ルール `advanceVersion` | `domain-rules`, `@praha/byethrow`, `valibot` |
 | `/memory` | `createRepositoryMemory` による未保存変更とキャッシュの管理 | `domain-rules`, `@praha/byethrow` |
 
 各機能の peer は optional です。使用する機能に必要なものをアプリ側でインストールしてください。生成された Repository は実行時にもこのキットを使用するため、キットをサーバーの `dependencies` に追加します。
@@ -37,6 +38,24 @@ export { RepositoryMemory } from '../../generated/repository-models';
 ```
 
 生成先と import 先はテンプレートの規約に固定しています。生成コードは `@app/domain` と `@app/domain/id`、`@zeltjs/core`、Valibot、上表のランタイムに依存します。アプリには `src/infra/db/` の schema、DrizzleService、database-error の toServerError と violatedConstraint、`src/infra/id.service.ts` の IdService、`src/shared/server-error.ts` の Panic を残します。ID 採番、制約と業務エラーの対応、検索条件、トランザクション境界はアプリが決めます。
+
+## DB 制約と業務エラー
+
+親テーブルと子テーブルの `constraintErrors` に、制約名と業務エラーコードの対応を指定します。たとえば `constraintErrors: { book_title_key: 'TITLE_TAKEN' }` と指定すると、生成された Repository の保存失敗の型に `'TITLE_TAKEN'` が含まれます。DB でのみ検出するエラーをドメインルールにも定義する必要はありません。
+
+以前の生成コードが `ConstraintErrors` を import している場合は、キットの更新後に `zelt build` で再生成してください。
+
+## 楽観ロック
+
+テンプレートでは、既存の版管理ルールをそのまま使えます。キットに一本化する場合は `@app/domain` の `dependencies` にもキットを追加し、`packages/domain/src/version.ts` を次の1行に置き換えます。
+
+```ts
+export { advanceVersion, VersionSchema } from 'zelt-app-template-kit/version';
+```
+
+新しいモデルでは、永続化用のスキーマに `version: VersionSchema` を含め、保存ルールに `.add(rule(book.onSave, advanceVersion))` を追加します。`book` は対象のモデルに置き換えてください。新規作成時は 1、更新時は読み込んだ版に 1 を足した値になります。
+
+`zelt build` で再生成すると、独自ルールで更新後の版が元の版以下になる場合は保存前にサーバーエラーになります。サーバーが検証用に読み込んだ後、保存や削除の前に別の更新が確定した場合は `CONFLICT` が返ります。画面を開いてからサーバーが読み込むまでの変更は検出しません。
 
 ## Memory を単独で使う場合
 

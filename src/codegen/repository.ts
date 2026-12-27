@@ -191,7 +191,7 @@ function repository({ binding, name, type, fields, children, constraintErrors }:
     ? `Result.InferFailure<typeof ${name}SaveFailure>`
     : 'never';
   const failure = hasConstraints
-    ? `return constraintFailure(error, operation, ${JSON.stringify(constraintErrors)} satisfies ConstraintErrors<BoundDomain<[typeof Domain.${name}Rules]>['${name}']['upsert']>);`
+    ? `return constraintFailure(error, operation, ${JSON.stringify(constraintErrors)});`
     : `throw toServerError(error, operation);`;
   return `
 ${children.map((child) => childMapping(child, type)).join('\n')}
@@ -243,6 +243,9 @@ export class ${type}Repository {
     typeof versionConflict | ${constraintError}>;
   async save(change: Persistable<typeof Domain.${name}, 'create' | 'update'>) {
     const { pre, next } = open(change);
+    if (pre !== null && !(next.version > pre.version)) {
+      throw toServerError(new Error('${name}.version must increase on update'), '${name}.save');
+    }
     const client = ${client};
     try {
       if (pre === null) {
@@ -349,14 +352,14 @@ export class RepositoryMemory {
 import { entityId } from '@app/domain/id';
 import { Result } from '@praha/byethrow';
 import { Injectable, inject } from '@zeltjs/core';
-import { open, type Domain as BoundDomain, type Deletable, type Persistable } from 'domain-rules';
+import { open, type Deletable, type Persistable } from 'domain-rules';
 import { and, eq, inArray } from 'drizzle-orm';
 import * as v from 'valibot';
 import { toServerError, violatedConstraint } from '../infra/db/database-error';
 import { DrizzleService } from '../infra/db/drizzle.service';
 import * as schema from '../infra/db/schema';
 import { IdService } from '../infra/id.service';
-import { childTable, type ConstraintErrors, createConstraintFailure, versionConflict } from 'zelt-app-template-kit/repository';
+import { childTable, createConstraintFailure, versionConflict } from 'zelt-app-template-kit/repository';
 import { RepositoryMemory } from './repository-models';
 const constraintFailure = createConstraintFailure({ toServerError, violatedConstraint });
 ${models.map(repository).join('\n')}`,
