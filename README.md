@@ -46,4 +46,13 @@ export { RepositoryMemory } from '../../generated/repository-models';
 
 ## 開発
 
-Node.js 24 と pnpm 10.26.0 で `pnpm install --frozen-lockfile`、`pnpm test` を実行します。`pnpm pack` はビルド後に配布用 tarball を作成します。
+Node.js 24 と pnpm 10.26.0 を使用します。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm test
+```
+
+`pnpm test` は TypeScript をビルドし、Node.js のテストランナーで `test/*.test.mjs` を実行します。テストはこの命名規則で追加してください。GitHub Actions でもプルリクエストの作成・更新時と `main` への push 時に同じ手順を実行します。
+
+`pnpm pack` はビルド後に配布用 tarball を作成します。
