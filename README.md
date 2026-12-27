@@ -39,6 +39,12 @@ export { RepositoryMemory } from '../../generated/repository-models';
 
 生成先と import 先はテンプレートの規約に固定しています。生成コードは `@app/domain` と `@app/domain/id`、`@zeltjs/core`、Valibot、上表のランタイムに依存します。アプリには `src/infra/db/` の schema、DrizzleService、database-error の toServerError と violatedConstraint、`src/infra/id.service.ts` の IdService、`src/shared/server-error.ts` の Panic を残します。ID 採番、制約と業務エラーの対応、検索条件、トランザクション境界はアプリが決めます。
 
+## DB 制約と業務エラー
+
+親テーブルと子テーブルの `constraintErrors` に、制約名と業務エラーコードの対応を指定します。たとえば `constraintErrors: { book_title_key: 'TITLE_TAKEN' }` と指定すると、生成された Repository の保存失敗の型に `'TITLE_TAKEN'` が含まれます。DB でのみ検出するエラーをドメインルールにも定義する必要はありません。
+
+以前の生成コードが `ConstraintErrors` を import している場合は、キットの更新後に `zelt build` で再生成してください。
+
 ## 楽観ロック
 
 テンプレートでは、既存の版管理ルールをそのまま使えます。キットに一本化する場合は `@app/domain` の `dependencies` にもキットを追加し、`packages/domain/src/version.ts` を次の1行に置き換えます。

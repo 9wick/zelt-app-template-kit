@@ -1,15 +1,5 @@
 import { Result } from '@praha/byethrow';
 
-type RuleCode<F> = F extends { step: 'input' | 'load' }
-  ? never
-  : F extends { error: { code: string } }
-    ? F['error']['code']
-    : never;
-
-export type ConstraintErrors<Save extends (...args: never[]) => unknown> = Readonly<
-  Record<string, RuleCode<Result.InferFailure<ReturnType<Save>>>>
->;
-
 export const versionConflict = { step: 'save', error: { code: 'CONFLICT' } } as const;
 
 export function createConstraintFailure(adapter: {
