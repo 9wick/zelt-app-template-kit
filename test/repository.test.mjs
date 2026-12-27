@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Result } from '@praha/byethrow';
+import { PostgreSqlContainer } from '@testcontainers/postgresql';
+import { bind, clock, open, provide } from 'domain-rules';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import postgres from 'postgres';
+import { repositoryPlugin } from 'zelt-app-template-kit/codegen';
+import { bookRules, findBook, unchangedVersionRules } from './fixture/src/domain.ts';
+import * as schema from './fixture/src/infra/db/schema.ts';
+import { DrizzleService } from './fixture/src/infra/db/drizzle.service.ts';
+import { IdService } from './fixture/src/infra/id.service.ts';
+
+test('generated repositories in a consumer application', async (t) => {
+  await mkdir('.tmp', { recursive: true });
+  const cwd = await mkdtemp(resolve('.tmp', 'consumer-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  await cp('test/fixture', cwd, { recursive: true });
+  await repositoryPlugin({ schema }).preBuild({ cwd, registerGeneratedFile() {} });
+  execFileSync(
+    process.execPath,
+    [fileURLToPath(import.meta.resolve('typescript/bin/tsc')), '-p', cwd],
+    {
+      stdio: 'inherit',
+    },
+  );
+  const { BookRepository } = await import(
+    pathToFileURL(resolve(cwd, 'src/generated/repositories.ts'))
+  );
+  const { RepositoryMemory } = await import(
+    pathToFileURL(resolve(cwd, 'src/generated/repository-models.ts'))
+  );
+  const container = await new PostgreSqlContainer('postgres:17.2').start();
+  const sql = postgres(container.getConnectionUri());
+  t.after(async () => {
+    try {
+      await sql.end();
+    } finally {
+      await container.stop();
+    }
+  });
+  await sql`CREATE TABLE book (id text PRIMARY KEY, title text UNIQUE NOT NULL, version integer NOT NULL)`;
+  await sql`CREATE TABLE page (id text PRIMARY KEY, book_id text NOT NULL REFERENCES book ON DELETE CASCADE, body text NOT NULL)`;
+  const db = drizzle(sql);
+  const memory = new RepositoryMemory();
+  const repo = (client) => new BookRepository(new IdService(), new DrizzleService(client), memory);
+  const books = repo(db);
+  const providers = [provide(clock, Date.now), provide(findBook, (id) => books.findById(id))];
+  const { book } = bind([bookRules], { providers });
+  const create = async (title, pages = []) =>
+    Result.unwrap(await book.create({ input: { title, pages }, actor: {} })).persistable;
+  const read = async (id) => Result.unwrap(await books.findById(id));
+  const conflict = Result.fail({ step: 'save', error: { code: 'CONFLICT' } });
+
+  await t.test('stale edits and deletes preserve the winning edit and its pages', async () => {
+    const original = await create('Draft', [
+      { id: 'a', body: 'old' },
+      { id: 'b', body: 'remove' },
+    ]);
+    const id = open(original).next.id;
+    await db.transaction(async (tx) => Result.unwrap(await repo(tx).save(original)));
+    const first = await read(id);
+    assert.equal(first.version, 1);
+    const edit = async (title, pages) =>
+      Result.unwrap(await book.update({ input: { id, title, pages }, actor: {} })).persistable;
+    const remove = async () =>
+      Result.unwrap(await book.delete({ input: { id }, actor: {} })).deletable;
+    const pages = [
+      { id: 'a', body: 'edited' },
+      { id: 'c', body: 'new' },
+    ];
+    const winner = await edit('Published', pages);
+    const stale = await edit('Late', []);
+    const staleDelete = await remove();
+    await memory.withScope(async () => {
+      memory.cacheMany('book', [first]);
+      await db.transaction(async (tx) => Result.unwrap(await repo(tx).save(winner)));
+      assert.deepEqual(await db.transaction((tx) => repo(tx).save(stale)), conflict);
+      assert.deepEqual(await books.delete(staleDelete), conflict);
+      const latest = await read(id);
+      assert.deepEqual(latest, { id, title: 'Published', pages, version: 2 });
+      memory.cacheMany('book', [latest]);
+      Result.unwrap(await books.delete(await remove()));
+      assert.equal(await read(id), null);
+    });
+  });
+
+  await t.test(
+    'a misconfigured rule cannot overwrite data without advancing the version',
+    async () => {
+      const original = await create('Original');
+      const id = open(original).next.id;
+      await db.transaction(async (tx) => Result.unwrap(await repo(tx).save(original)));
+      const broken = bind([unchangedVersionRules], { providers });
+      const { persistable } = Result.unwrap(
+        await broken.book.update({
+          input: { id, title: 'Incorrect', pages: [] },
+          actor: {},
+        }),
+      );
+      await assert.rejects(books.save(persistable), {
+        message: 'book.save',
+        cause: new Error('book.version must increase on update'),
+      });
+      assert.deepEqual(await read(id), { id, title: 'Original', pages: [], version: 1 });
+    },
+  );
+
+  await t.test('a failed page insert rolls back the book in the caller transaction', async () => {
+    const change = await create('Duplicate pages', [
+      { id: 'duplicate', body: 'first' },
+      { id: 'duplicate', body: 'second' },
+    ]);
+    await assert.rejects(
+      db.transaction((tx) => repo(tx).save(change)),
+      (error) => error.cause?.cause?.constraint_name === 'page_pkey',
+    );
+    assert.equal(await read(open(change).next.id), null);
+  });
+
+  await t.test('bulk creation persists children and maps unique violations', async () => {
+    const pages = [{ id: 'd', body: 'preface' }];
+    const one = await create('One', pages);
+    const two = await create('Two');
+    await db.transaction(async (tx) => Result.unwrap(await repo(tx).insertMany([one, two])));
+    const ids = [one, two].map((change) => open(change).next.id);
+    const rows = await books.findByIds([...ids, ids[0]]);
+    assert.equal(rows.length, 2);
+    assert.deepEqual(rows.find((row) => row.id === ids[0]).pages, pages);
+    assert.deepEqual(
+      await books.save(await create('Two')),
+      Result.fail({
+        step: 'save',
+        error: { code: 'TITLE_TAKEN', $constraint: 'book_title_key' },
+      }),
+    );
+  });
+});

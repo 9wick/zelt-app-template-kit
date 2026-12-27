@@ -243,6 +243,9 @@ export class ${type}Repository {
     typeof versionConflict | ${constraintError}>;
   async save(change: Persistable<typeof Domain.${name}, 'create' | 'update'>) {
     const { pre, next } = open(change);
+    if (pre !== null && !(next.version > pre.version)) {
+      throw toServerError(new Error('${name}.version must increase on update'), '${name}.save');
+    }
     const client = ${client};
     try {
       if (pre === null) {

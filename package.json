@@ -11,20 +11,22 @@
     "./codegen": "./dist/codegen/index.js",
     "./repository": "./dist/repository/index.js",
     "./repository/metadata": "./dist/repository/metadata.js",
-    "./memory": "./dist/memory/index.js"
+    "./memory": "./dist/memory/index.js",
+    "./version": "./dist/version.js"
   },
   "scripts": {
     "build": "tsc",
-    "test": "pnpm build && node --test test/*.test.mjs",
+    "test": "pnpm build && tsx --tsconfig test/fixture/tsconfig.json --test test/*.test.mjs",
     "prepack": "pnpm build"
   },
   "peerDependencies": {
     "@praha/byethrow": "0.13.0",
+    "@zeltjs/cli": "0.15.0-canary.4",
     "@zeltjs/core": "0.15.0-canary.4",
     "domain-rules": "0.2.2-beta.2",
     "drizzle-metadata": "0.0.1",
     "drizzle-orm": "0.45.4",
-    "@zeltjs/cli": "0.15.0-canary.4"
+    "valibot": "1.6.0"
   },
   "peerDependenciesMeta": {
     "@praha/byethrow": {
@@ -44,16 +46,22 @@
     },
     "@zeltjs/cli": {
       "optional": true
+    },
+    "valibot": {
+      "optional": true
     }
   },
   "devDependencies": {
     "@praha/byethrow": "0.13.0",
+    "@testcontainers/postgresql": "12.2.3",
+    "@types/node": "26.6.12",
+    "@zeltjs/cli": "0.15.0-canary.4",
     "@zeltjs/core": "0.15.0-canary.4",
     "domain-rules": "0.2.2-beta.2",
     "drizzle-metadata": "0.0.1",
     "drizzle-orm": "0.45.4",
-    "@types/node": "26.6.12",
-    "@zeltjs/cli": "0.15.0-canary.4",
+    "postgres": "4.3.0",
+    "tsx": "4.23.16",
     "typescript": "6.0.3",
     "valibot": "1.6.0"
   },
