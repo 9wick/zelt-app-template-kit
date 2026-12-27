@@ -35,13 +35,6 @@ const assignId = rule(book.onSave, {
   when: always,
   check: ({ pre }) => Result.succeed({ next: { id: pre?.id ?? crypto.randomUUID() } }),
 });
-const available = rule(book.onSave, {
-  id: 'available',
-  description: 'Reserve the title Catalog',
-  when: always,
-  check: ({ next }) =>
-    next.title === 'Catalog' ? Result.fail({ code: 'TITLE_TAKEN' }) : Result.succeed(),
-});
 const loaded = modelRules(book).load({
   requires: { findBook },
   fetch: async ({ input }, { findBook }) => {
@@ -51,7 +44,7 @@ const loaded = modelRules(book).load({
   },
 });
 export const bookRules = loaded
-  .save(ruleset(assignId).add(available).add(rule(book.onSave, advanceVersion)))
+  .save(ruleset(assignId).add(rule(book.onSave, advanceVersion)))
   .delete(
     ruleset(
       rule(book.onDelete, {
