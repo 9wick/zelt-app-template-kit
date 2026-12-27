@@ -10,7 +10,7 @@ import { bind, clock, open, provide } from 'domain-rules';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import { repositoryPlugin } from 'zelt-app-template-kit/codegen';
-import { bookRules, findBook, unchangedVersionRules } from './fixture/src/domain.ts';
+import { bookRules, findBook, newBookId, unchangedVersionRules } from './fixture/src/domain.ts';
 import * as schema from './fixture/src/infra/db/schema.ts';
 import { DrizzleService } from './fixture/src/infra/db/drizzle.service.ts';
 import { IdService } from './fixture/src/infra/id.service.ts';
@@ -45,16 +45,45 @@ test('generated repositories in a consumer application', async (t) => {
   });
   await sql`CREATE TABLE book (id text PRIMARY KEY, title text UNIQUE NOT NULL, version integer NOT NULL)`;
   await sql`CREATE TABLE page (id text PRIMARY KEY, book_id text NOT NULL REFERENCES book ON DELETE CASCADE, body text NOT NULL)`;
-  const db = drizzle(sql);
+  const db = new DrizzleService(drizzle(sql));
   const memory = new RepositoryMemory();
-  const repo = (client) => new BookRepository(new IdService(), new DrizzleService(client), memory);
+  const repo = (client) => new BookRepository(new IdService(), client, memory);
   const books = repo(db);
-  const providers = [provide(clock, Date.now), provide(findBook, (id) => books.findById(id))];
+  const providers = [
+    provide(clock, Date.now),
+    provide(findBook, (id) => books.findById(id)),
+    provide(newBookId, () => books.newId()),
+  ];
   const { book } = bind([bookRules], { providers });
   const create = async (title, pages = []) =>
     Result.unwrap(await book.create({ input: { title, pages }, actor: {} })).persistable;
   const read = async (id) => Result.unwrap(await books.findById(id));
   const conflict = Result.fail({ step: 'save', error: { code: 'CONFLICT' } });
+
+  await t.test('a later Result failure rolls back the book and pages and survives intact', async () => {
+    const change = await create('Aborted', [{ id: 'aborted', body: 'draft' }]);
+    const failure = Result.fail({ code: 'ABORTED' });
+    const result = await db.withResultTransaction(async (tx) => {
+      Result.unwrap(await repo(tx).save(change));
+      return failure;
+    });
+    assert.equal(result, failure);
+    assert.equal(await read(open(change).next.id), null);
+    assert.equal((await sql`SELECT id FROM page WHERE id = 'aborted'`).length, 0);
+  });
+
+  await t.test('missing and nested transactions cannot leave partial writes', async () => {
+    const change = await create('No boundary');
+    await assert.rejects(books.save(change), { message: 'MISSING_TRANSACTION' });
+    await assert.rejects(
+      db.withResultTransaction(async (tx) => {
+        Result.unwrap(await repo(tx).save(change));
+        return tx.withResultTransaction(() => Result.succeed());
+      }),
+      { message: 'NESTED_TRANSACTION' },
+    );
+    assert.equal(await read(open(change).next.id), null);
+  });
 
   await t.test('stale edits and deletes preserve the winning edit and its pages', async () => {
     const original = await create('Draft', [
@@ -62,7 +91,7 @@ test('generated repositories in a consumer application', async (t) => {
       { id: 'b', body: 'remove' },
     ]);
     const id = open(original).next.id;
-    await db.transaction(async (tx) => Result.unwrap(await repo(tx).save(original)));
+    Result.unwrap(await db.withResultTransaction((tx) => repo(tx).save(original)));
     const first = await read(id);
     assert.equal(first.version, 1);
     const edit = async (title, pages) =>
@@ -78,8 +107,8 @@ test('generated repositories in a consumer application', async (t) => {
     const staleDelete = await remove();
     await memory.withScope(async () => {
       memory.cacheMany('book', [first]);
-      await db.transaction(async (tx) => Result.unwrap(await repo(tx).save(winner)));
-      assert.deepEqual(await db.transaction((tx) => repo(tx).save(stale)), conflict);
+      Result.unwrap(await db.withResultTransaction((tx) => repo(tx).save(winner)));
+      assert.deepEqual(await db.withResultTransaction((tx) => repo(tx).save(stale)), conflict);
       assert.deepEqual(await books.delete(staleDelete), conflict);
       const latest = await read(id);
       assert.deepEqual(latest, { id, title: 'Published', pages, version: 2 });
@@ -94,7 +123,7 @@ test('generated repositories in a consumer application', async (t) => {
     async () => {
       const original = await create('Original');
       const id = open(original).next.id;
-      await db.transaction(async (tx) => Result.unwrap(await repo(tx).save(original)));
+      Result.unwrap(await db.withResultTransaction((tx) => repo(tx).save(original)));
       const broken = bind([unchangedVersionRules], { providers });
       const { persistable } = Result.unwrap(
         await broken.book.update({
@@ -116,7 +145,7 @@ test('generated repositories in a consumer application', async (t) => {
       { id: 'duplicate', body: 'second' },
     ]);
     await assert.rejects(
-      db.transaction((tx) => repo(tx).save(change)),
+      db.withResultTransaction((tx) => repo(tx).save(change)),
       (error) => error.cause?.cause?.constraint_name === 'page_pkey',
     );
     assert.equal(await read(open(change).next.id), null);
@@ -126,13 +155,13 @@ test('generated repositories in a consumer application', async (t) => {
     const pages = [{ id: 'd', body: 'preface' }];
     const one = await create('One', pages);
     const two = await create('Two');
-    await db.transaction(async (tx) => Result.unwrap(await repo(tx).insertMany([one, two])));
+    Result.unwrap(await db.withResultTransaction((tx) => repo(tx).insertMany([one, two])));
     const ids = [one, two].map((change) => open(change).next.id);
     const rows = await books.findByIds([...ids, ids[0]]);
     assert.equal(rows.length, 2);
     assert.deepEqual(rows.find((row) => row.id === ids[0]).pages, pages);
     assert.deepEqual(
-      await books.save(await create('Two')),
+      await db.withResultTransaction(async (tx) => repo(tx).save(await create('Two'))),
       Result.fail({
         step: 'save',
         error: { code: 'TITLE_TAKEN', $constraint: 'book_title_key' },

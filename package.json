@@ -9,6 +9,9 @@
   ],
   "exports": {
     "./codegen": "./dist/codegen/index.js",
+    "./db": "./dist/db/index.js",
+    "./id": "./dist/id/index.js",
+    "./id/generator": "./dist/id/generator.js",
     "./repository": "./dist/repository/index.js",
     "./repository/metadata": "./dist/repository/metadata.js",
     "./memory": "./dist/memory/index.js",
@@ -26,9 +29,13 @@
     "domain-rules": "0.2.2-beta.2",
     "drizzle-metadata": "0.0.1",
     "drizzle-orm": "0.45.4",
+    "postgres": "4.3.0",
     "valibot": "1.6.0"
   },
   "peerDependenciesMeta": {
+    "postgres": {
+      "optional": true
+    },
     "@praha/byethrow": {
       "optional": true
     },
