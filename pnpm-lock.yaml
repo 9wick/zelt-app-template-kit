@@ -18,11 +18,11 @@ importers:
         specifier: 26.6.12
         version: 26.6.12
       '@zeltjs/cli':
-        specifier: 0.15.0-canary.4
-        version: 0.15.0-canary.4(typescript@6.0.3)
+        specifier: 0.15.1-beta.1
+        version: 0.15.1-beta.1(typescript@6.0.3)
       '@zeltjs/core':
-        specifier: 0.15.0-canary.4
-        version: 0.15.0-canary.4(typescript@6.0.3)
+        specifier: 0.15.1-beta.1
+        version: 0.15.1-beta.1(typescript@6.0.3)
       domain-rules:
         specifier: 0.2.2-beta.4
         version: 0.2.2-beta.4
@@ -497,17 +497,17 @@ packages:
   '@types/ws@8.5.10':
     resolution: {integrity: sha512-vmQSUcfalpIq0R9q7uTo2lXs6eGIpt9wtnLdMv9LVpIjCA/+ufZRozlVoVelIYixx1ugCBKDhn89vnsEGOCx9A==}
 
-  '@zeltjs/cli@0.15.0-canary.4':
-    resolution: {integrity: sha512-5ItnHv8OcYKQmmvIO4Cl+mAFJ630kurIeFKzW4t3oi0kKStbAg00/Xv7mAn7fTcoU2mQPR07HqFZRF/atqWL8w==}
+  '@zeltjs/cli@0.15.1-beta.1':
+    resolution: {integrity: sha512-SijnEtgYrwqfdtqQMrA2fs2275JsSJ9ZI6wIZ1irgT39Tn21333zltPCA8z5T6/1yOcihbgLRAIULe0ndMLdBA==}
     hasBin: true
     peerDependencies:
       typescript: '>=5.0.0 <7'
 
-  '@zeltjs/core@0.15.0-canary.4':
-    resolution: {integrity: sha512-yyogxfGVWoBoMoiT7A5WnvWSImTXC5c/EHRK7QHwlh2njUZTD2TwgMEY0kNykZYbaO8kPlQlAUB7xpEMfAoiEw==}
+  '@zeltjs/core@0.15.1-beta.1':
+    resolution: {integrity: sha512-6bLYI0KnF7QTJurftOBWvTzJCRsp+t4iXbRWIMeqmfO9NiLXTw82L3XHfAB4FkPsxqGf6jPj4SUopVJMO/o3Rg==}
 
-  '@zeltjs/decorator-metadata@0.15.0-canary.4':
-    resolution: {integrity: sha512-SgQ8wPYqlMFF3KEhmfJCNjTlC1bmxJrmevstoTwjd7v/wSnO2lG5BBCrld6fUPMUISPk3gsUChnj8Hcr1wez7g==}
+  '@zeltjs/decorator-metadata@0.15.1-beta.1':
+    resolution: {integrity: sha512-heGpVXNC6o6wWXiuj0PVQPR/oaN0zQ+2nR9r6Yy/0ZUEaYqUn7nymh102Rr/+s/G3wZuBFXw7weq3Xhw8EldEA==}
     peerDependencies:
       typescript: '>=5.0.0 <7'
     peerDependenciesMeta:
@@ -854,6 +854,10 @@ packages:
 
   nan@2.30.0:
     resolution: {integrity: sha512-P5mokDkSvCGBz6mZDD/2l+w9QoICRXdCyZ9ONGmTePr40oihJg3Kpn0YU3twKd6PJnwSlLBWNQeOT6yWEV2c4A==}
+
+  node-inspect-extracted@3.3.6:
+    resolution: {integrity: sha512-F4Wf4hTydqpJjxMhRDkSxOK74WB/ELW9CxRYGXiIn4uBDyMSb/APUunVONojANSI/ecQEqbqVx9PLE8bv8Lh0g==}
+    engines: {node: '>=14'}
 
   once@1.4.0:
     resolution: {integrity: sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w==}
@@ -1403,7 +1407,7 @@ snapshots:
     dependencies:
       '@types/node': 26.6.12
 
-  '@zeltjs/cli@0.15.0-canary.4(typescript@6.0.3)':
+  '@zeltjs/cli@0.15.1-beta.1(typescript@6.0.3)':
     dependencies:
       chokidar: 6.0.0
       citty: 0.2.2
@@ -1414,15 +1418,16 @@ snapshots:
       typescript: 6.0.3
       valibot: 1.5.0(typescript@6.0.3)
 
-  '@zeltjs/core@0.15.0-canary.4(typescript@6.0.3)':
+  '@zeltjs/core@0.15.1-beta.1(typescript@6.0.3)':
     dependencies:
       '@standard-schema/spec': 1.1.0
-      '@zeltjs/decorator-metadata': 0.15.0-canary.4(typescript@6.0.3)
+      '@zeltjs/decorator-metadata': 0.15.1-beta.1(typescript@6.0.3)
       hono: 4.13.16
+      node-inspect-extracted: 3.3.6
     transitivePeerDependencies:
       - typescript
 
-  '@zeltjs/decorator-metadata@0.15.0-canary.4(typescript@6.0.3)':
+  '@zeltjs/decorator-metadata@0.15.1-beta.1(typescript@6.0.3)':
     dependencies:
       import-meta-resolve: 4.2.0
       ts-pattern: 5.9.2
@@ -1672,6 +1677,8 @@ snapshots:
 
   nan@2.30.0:
     optional: true
+
+  node-inspect-extracted@3.3.6: {}
 
   once@1.4.0:
     dependencies:
