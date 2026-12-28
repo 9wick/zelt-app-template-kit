@@ -224,7 +224,10 @@ export class ${type}Repository {
     const missing: Domain.${type}Id[] = [];
     for (const id of new Set(ids)) {
       const hit = this.memory.findBy('${name}', { id });
-      if (hit) found.push({ ...hit, id: v.parse(${name}Ids.existed, hit.id) });
+      if (hit) {
+        v.parse(${name}Ids.existed, hit.id);
+        found.push(hit as Domain.Existing${type});
+      }
       else missing.push(id);
     }
     if (missing.length) {
@@ -238,56 +241,63 @@ export class ${type}Repository {
     return found;
   }
 
-  save(change: Persistable<typeof Domain.${name}, 'create'>): Result.ResultAsync<void, ${constraintError}>;
-  save(change: Persistable<typeof Domain.${name}, 'create' | 'update'>): Result.ResultAsync<void,
-    typeof versionConflict | ${constraintError}>;
-  async save(change: Persistable<typeof Domain.${name}, 'create' | 'update'>) {
-    const { pre, next } = open(change);
-    if (pre !== null && !(next.version > pre.version)) {
-      throw toServerError(new Error('${name}.version must increase on update'), '${name}.save');
-    }
-    const client = ${client};
-    try {
-      if (pre === null) {
-        await client.insert(${table}).values(${name}Insert(next));
-      } else {
-        const result = await client.update(${table}).set(${name}Values(next))
-          .where(and(eq(${table}.id, next.id), eq(${table}.version, pre.version)));
-        if (!result.count) return Result.fail(versionConflict);
-      }
-      ${children.map(syncChild).join('\n      ')}
-      this.memory.invalidate('${name}', next.id);
-      return Result.succeed();
-    } catch (error) {
-      return ${name}SaveFailure(error);
-    }
+  async save(change: Persistable<typeof Domain.${name}>): Result.ResultAsync<void, ConditionFailure | ${constraintError}> {
+    const entry = prepare${type}(change);
+    return execute<ConditionFailure | ${constraintError}>(${client}, this.memory, [entry],
+      client => write${type}(client, entry));
   }
 
-  async delete(change: Deletable<typeof Domain.${name}>): Result.ResultAsync<void, typeof versionConflict | ${constraintError}> {
-    const { pre } = open(change);
-    try {
-      const result = await this.db.client.delete(${table})
-        .where(and(eq(${table}.id, pre.id), eq(${table}.version, pre.version)));
-      if (!result.count) return Result.fail(versionConflict);
-      this.memory.invalidate('${name}', pre.id);
-      return Result.succeed();
-    } catch (error) {
-      return ${name}SaveFailure(error, '${name}.delete');
-    }
+  async delete(change: Deletable<typeof Domain.${name}>): Result.ResultAsync<void, ConditionFailure | ${constraintError}> {
+    const { pre, assertions } = open(change);
+    return execute<ConditionFailure | ${constraintError}>(this.db.client, this.memory, [{ source: change, pre, assertions }], async client => {
+      try {
+        const result = await client.delete(${table})
+          .where(and(eq(${table}.id, pre.id), eq(${table}.version, pre.version)));
+        if (!result.count) return Result.fail(versionConflict);
+        return Result.succeed();
+      } catch (error) {
+        return ${name}SaveFailure(error, '${name}.delete');
+      }
+    });
   }
 
   async insertMany(changes: readonly Persistable<typeof Domain.${name}, 'create'>[]) {
     if (!changes.length) return Result.succeed();
-    const client = ${client};
-    const models = changes.map(change => open(change).next);
-    try {
-      await client.insert(${table}).values(models.map(${name}Insert));
-      ${children.map(insertChildren).join('\n      ')}
-      for (const row of models) this.memory.invalidate('${name}', row.id);
-      return Result.succeed();
-    } catch (error) {
-      return ${name}SaveFailure(error);
+    const entries = changes.map(source => ({ source, ...open(source) }));
+    return execute<ConditionFailure | ${constraintError}>(${client}, this.memory, entries, async client => {
+      const models = entries.map(entry => entry.next);
+      try {
+        await client.insert(${table}).values(models.map(${name}Insert));
+        ${children.map(insertChildren).join('\n      ')}
+        return Result.succeed();
+      } catch (error) {
+        return ${name}SaveFailure(error);
+      }
+    });
+  }
+}
+
+function prepare${type}(source: Persistable<typeof Domain.${name}>) {
+  const { pre, next, assertions } = open(source);
+  if (pre !== null && !(next.version > pre.version)) {
+    throw toServerError(new Error('${name}.version must increase on update'), '${name}.save');
+  }
+  return { source, pre, next, assertions };
+}
+
+async function write${type}(client: Client, { pre, next }: ReturnType<typeof prepare${type}>) {
+  try {
+    if (pre === null) {
+      await client.insert(${table}).values(${name}Insert(next));
+    } else {
+      const result = await client.update(${table}).set(${name}Values(next))
+        .where(and(eq(${table}.id, next.id), eq(${table}.version, pre.version)));
+      if (!result.count) return Result.fail(versionConflict);
     }
+    ${children.map(syncChild).join('\n      ')}
+    return Result.succeed();
+  } catch (error) {
+    return ${name}SaveFailure(error);
   }
 }
 `;
@@ -328,17 +338,38 @@ export function repositoryPlugin({ schema }: { schema: Record<string, unknown> }
         'repository-models.ts',
         `
 import { Injectable } from '@zeltjs/core';
+import { entityId } from '@app/domain/id';
+import { open, type Persistable } from 'domain-rules';
+import * as v from 'valibot';
 import { createRepositoryMemory } from 'zelt-app-template-kit/memory';
 import { Panic } from '../shared/server-error';
 
 export type Models = { ${models.map((m) => `${m.name}: typeof Domain.${m.name}`).join('; ')} };
 export type Keys = { ${models.map((m) => `${m.name}: Domain.${m.type}Id`).join('; ')} };
+export type Change = { [K in keyof Models]: Persistable<Models[K]> }[keyof Models];
+type Row = { readonly id: string; readonly version: number };
+export function openChange(change: Change) {
+  return open<{ pre: Row | null; next: Row }, { value: object }>(change);
+}
+const ids = { ${models.map(m => `${m.name}: entityId('${m.name}').id`).join(', ')} };
+export function modelFor(id: string) {
+  ${models.map(m => `if (v.is(ids.${m.name}, id)) return '${m.name}' as const;`).join('\n  ')}
+  return undefined;
+}
 const createIndexes = () => ({ ${models.map((m) => `${m.name}: new Map<Domain.${m.type}Id, Domain.${m.type}>()`).join(', ')} });
 @Injectable()
 export class RepositoryMemory {
   private readonly memory = createRepositoryMemory<Models, Keys>(createIndexes, Panic);
   readonly withScope = this.memory.withScope;
-  readonly stage = this.memory.stage;
+  readonly stagedSource = this.memory.stagedSource;
+  stage(change: Change): ReturnType<typeof this.memory.stage>;
+  stage<K extends keyof Models>(model: K, change: Persistable<Models[NoInfer<K>]>): ReturnType<typeof this.memory.stage>;
+  stage(...args: [Change] | [keyof Models, Change]) {
+    const change = args.length === 1 ? args[0] : args[1];
+    const model = modelFor(openChange(change).next.id);
+    if (!model || (args.length === 2 && args[0] !== model)) throw new Panic({ kind: 'INVALID_MODEL' });
+    return this.memory.stage(model, change);
+  }
   readonly cacheMany = this.memory.cacheMany;
   readonly findBy = this.memory.findBy;
   readonly staged = this.memory.staged;
@@ -359,12 +390,84 @@ import { toServerError, violatedConstraint } from '../infra/db/database-error';
 import { DrizzleService } from '../infra/db/drizzle.service';
 import * as schema from '../infra/db/schema';
 import { IdService } from '../infra/id.service';
-import { childTable, createConstraintFailure, versionConflict } from 'zelt-app-template-kit/repository';
-import { RepositoryMemory } from './repository-models';
+import { childTable, createConstraintFailure, versionConflict, versionConditions, type ConditionFailure } from 'zelt-app-template-kit/repository';
+import { RepositoryMemory, modelFor, openChange, type Change } from './repository-models';
+import { withResultTransaction } from 'zelt-app-template-kit/db';
 const constraintFailure = createConstraintFailure({ toServerError, violatedConstraint });
-${models.map(repository).join('\n')}`,
+${models.map(repository).join('\n')}
+${models.length ? commonRepository(models) : ''}`,
       );
       return undefined;
     },
   };
+}
+
+function commonRepository(models: Model[]) {
+  return `
+type Client = DrizzleService['client'];
+type Entry = Parameters<typeof versionConditions>[0][number];
+type SaveError<C> = ConditionFailure ${models.filter(m => Object.keys(m.constraintErrors).length).map(({name}) =>
+  `| (C extends Persistable<typeof Domain.${name}> ? Result.InferFailure<typeof ${name}SaveFailure> : never)`).join('\n  ')};
+
+async function execute<E>(
+  db: Client, memory: RepositoryMemory, entries: readonly Entry[],
+  write: (client: Client) => Result.ResultAsync<void, E>,
+): Result.ResultAsync<void, E | ConditionFailure> {
+  const conditions = versionConditions(entries, id => modelFor(id) !== undefined, memory.stagedSource);
+  if (Result.isFailure(conditions)) return conditions;
+  const saved = await withResultTransaction<[Client], void, E | ConditionFailure>(
+    fn => db.transaction(tx => fn(tx)),
+    async client => {
+      for (const { id, version, write: exclusive } of conditions.value) {
+        switch (modelFor(id)) {
+          ${models.map(({name,binding}) => `case '${name}': {
+            const table = schema.${binding};
+            const rows = await client.select({ id: table.id }).from(table)
+              .where(and(eq(table.id, v.parse(${name}Ids.existed, id)), eq(table.version, version)))
+              .for(exclusive ? 'update' : 'share');
+            if (!rows.length) return Result.fail(versionConflict);
+            break;
+          }`).join('\n          ')}
+        }
+      }
+      return write(client);
+    },
+  );
+  if (Result.isSuccess(saved)) {
+    for (const { next, pre } of entries) {
+      const id = (next ?? pre!).id;
+      switch (modelFor(id)) {
+        ${models.map(({name}) => `case '${name}': memory.invalidate('${name}', v.parse(${name}Ids.id, id)); break;`).join('\n        ')}
+      }
+    }
+  }
+  return saved;
+}
+
+@Injectable()
+export class Repository {
+  constructor(
+    private readonly db = inject(DrizzleService),
+    private readonly memory = inject(RepositoryMemory),
+  ) {}
+
+  save<C extends Change>(changes: readonly C[]): Result.ResultAsync<void, SaveError<C>>;
+  async save(changes: readonly Change[]): Result.ResultAsync<void, SaveError<Change>> {
+    if (!changes.length) return Result.succeed();
+    const entries = changes.map(source => ({ source, ...openChange(source) }));
+    return execute<SaveError<Change>>(this.db.client, this.memory, entries, async client => {
+      for (const { source, next } of entries) {
+        switch (modelFor(next.id)) {
+          ${models.map(({name,type}) => `case '${name}': {
+            const result = await write${type}(client, prepare${type}(source as Persistable<typeof Domain.${name}>));
+            if (Result.isFailure(result)) return result;
+            break;
+          }`).join('\n          ')}
+        }
+      }
+      return Result.succeed();
+    });
+  }
+}
+`;
 }

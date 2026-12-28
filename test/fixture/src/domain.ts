@@ -1,6 +1,7 @@
 import { Result } from '@praha/byethrow';
 import {
   always,
+  assertUnchanged,
   domainDefinitionKit,
   modelRules,
   port,
@@ -72,4 +73,33 @@ export const unchangedVersionRules = loaded.save(
       check: ({ pre }) => Result.succeed({ next: { version: pre?.version ?? 1 } }),
     }),
   ),
+);
+
+const noteIds = entityId('note');
+const noteValue = v.object({ bookId: ids.id });
+export const note = domainDefinitionKit().model({
+  name: 'note',
+  schema: {
+    key: v.object({ id: v.optional(noteIds.id) }),
+    value: noteValue,
+    persisted: v.object({ ...noteValue.entries, id: noteIds.assigned, version: VersionSchema }),
+  },
+});
+export type Note = Persisted<typeof note>;
+export type ExistingNote = Omit<Note, 'id'> & { id: v.InferOutput<typeof noteIds.existed> };
+export type NoteId = v.InferOutput<typeof noteIds.id>;
+export type NoteIdNew = v.InferOutput<typeof noteIds.issued>;
+export const newNoteId = port('newNoteId').of<() => NoteIdNew, never>();
+export const noteRules = modelRules(note).save(
+  ruleset(rule(note.onSave, {
+    id: 'reference',
+    description: 'Attach the note to the observed book',
+    when: always,
+    requires: { findBook: assertUnchanged(findBook), newNoteId },
+    check: async ({ next }, { findBook, newNoteId }) => {
+      const found = Result.unwrap(await findBook(next.bookId));
+      if (!found) return Result.fail({ code: 'NOT_FOUND' } as const);
+      return Result.succeed({ next: { id: Result.unwrap(await newNoteId()) } });
+    },
+  })).add(rule(note.onSave, advanceVersion)),
 );

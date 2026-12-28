@@ -22,14 +22,15 @@ export function createRepositoryMemory<
   type Row<K extends Model> = Readonly<Persisted<Models[K]>>;
   type LookupId<K extends Model> = Keys[K] | Row<K>['id'];
   type Indexes = ReturnType<typeof createIndexes>;
-  type Scope = { staged: Indexes; cache: Indexes };
+  type Scope = { token: symbol; staged: Indexes; cache: Indexes };
 
+  const origins = new WeakMap<object, { change: object; scope: symbol }>();
   const storage = new AsyncLocalStorage<{ scope: Scope | undefined }>();
 
   async function withScope<T>(run: () => Promise<T>): Promise<T> {
     if (storage.getStore()?.scope) throw new Panic({ kind: 'NESTED_REPOSITORY_SCOPE' });
     const context: { scope: Scope | undefined } = {
-      scope: { staged: createIndexes(), cache: createIndexes() },
+      scope: { token: Symbol(), staged: createIndexes(), cache: createIndexes() },
     };
     return storage.run(context, async () => {
       try {
@@ -50,14 +51,24 @@ export function createRepositoryMemory<
     change: Persistable<Models[NoInfer<K>]>,
   ): Result.Result<void, { readonly code: 'STAGING_DUPLICATE'; readonly id: Row<K>['id'] }>;
   function stage<K extends Model>(model: K, change: Persistable<Models[NoInfer<K>]>) {
-    const staged = requireScope().staged[model];
+    const { staged: indexes, token } = requireScope();
+    const staged = indexes[model];
     const { pre, next } = open(change);
     if (staged.has(next.id)) {
       if (pre === null) throw new Panic({ kind: 'DUPLICATE_NEW_ID', id: next.id });
       return Result.fail({ code: 'STAGING_DUPLICATE', id: next.id } as const);
     }
-    staged.set(next.id, next);
+    const row = { ...next };
+    origins.set(row, { change, scope: token });
+    staged.set(next.id, row);
     return Result.succeed();
+  }
+
+  function stagedSource(value: object) {
+    const origin = origins.get(value);
+    if (!origin) return undefined;
+    // An escaped reference must never fall back to matching a coincidental DB version.
+    return origin.scope === storage.getStore()?.scope?.token ? origin.change : null;
   }
 
   function cacheMany<K extends Model>(model: K, rows: readonly Row<NoInfer<K>>[]) {
@@ -85,5 +96,5 @@ export function createRepositoryMemory<
     if (!scope) throw new Panic({ kind: 'MISSING_REPOSITORY_SCOPE' });
     return scope;
   }
-  return { withScope, stage, cacheMany, findBy, staged, invalidate };
+  return { withScope, stage, stagedSource, cacheMany, findBy, staged, invalidate };
 }
