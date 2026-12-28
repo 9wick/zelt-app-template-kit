@@ -10,7 +10,7 @@ import { bind, clock, open, provide } from 'domain-rules';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import { repositoryPlugin } from 'zelt-app-template-kit/codegen';
-import { bookRules, findBook, newBookId, unchangedVersionRules } from './fixture/src/domain.ts';
+import { noteRules, newNoteId, bookRules, findBook, newBookId, unchangedVersionRules } from './fixture/src/domain.ts';
 import * as schema from './fixture/src/infra/db/schema.ts';
 import { DrizzleService } from './fixture/src/infra/db/drizzle.service.ts';
 import { IdService } from './fixture/src/infra/id.service.ts';
@@ -28,7 +28,7 @@ test('generated repositories in a consumer application', async (t) => {
       stdio: 'inherit',
     },
   );
-  const { BookRepository } = await import(
+  const { BookRepository, NoteRepository, Repository } = await import(
     pathToFileURL(resolve(cwd, 'src/generated/repositories.ts'))
   );
   const { RepositoryMemory } = await import(
@@ -45,20 +45,136 @@ test('generated repositories in a consumer application', async (t) => {
   });
   await sql`CREATE TABLE book (id text PRIMARY KEY, title text UNIQUE NOT NULL, version integer NOT NULL)`;
   await sql`CREATE TABLE page (id text PRIMARY KEY, book_id text NOT NULL REFERENCES book ON DELETE CASCADE, body text NOT NULL)`;
+  await sql`CREATE TABLE note (id text PRIMARY KEY, book_id text NOT NULL REFERENCES book, version integer NOT NULL)`;
   const db = new DrizzleService(drizzle(sql));
   const memory = new RepositoryMemory();
   const repo = (client) => new BookRepository(new IdService(), client, memory);
   const books = repo(db);
+  const notes = new NoteRepository(new IdService(), db, memory);
+  const writer = new Repository(db, memory);
   const providers = [
+    provide(newNoteId, () => notes.newId()),
     provide(clock, Date.now),
     provide(findBook, (id) => books.findById(id)),
     provide(newBookId, () => books.newId()),
   ];
-  const { book } = bind([bookRules], { providers });
+  const { book, note } = bind([bookRules, noteRules], { providers });
   const create = async (title, pages = []) =>
     Result.unwrap(await book.create({ input: { title, pages }, actor: {} })).persistable;
   const read = async (id) => Result.unwrap(await books.findById(id));
   const conflict = Result.fail({ step: 'save', error: { code: 'CONFLICT' } });
+
+  const attach = async (bookId) =>
+    Result.unwrap(await note.create({ input: { bookId }, actor: {} })).persistable;
+
+  await t.test('array saves are atomic, including empty and duplicate batches', async () => {
+    Result.unwrap(await new Repository({}, memory).save([]));
+    const first = await create('Atomic', [{ id: 'atomic-page', body: 'test' }]);
+    const second = await create('Atomic');
+    assert.equal((await writer.save([first, first])).error.error.code, 'DUPLICATE_WRITE');
+    assert.equal((await writer.save([first, second])).error.error.code, 'TITLE_TAKEN');
+    assert.equal(await read(open(first).next.id), null);
+    assert.equal((await sql`SELECT * FROM page WHERE id='atomic-page'`).length, 0);
+    Result.unwrap(await writer.save([first, await create('Independent')]));
+    assert.equal((await read(open(first).next.id)).pages.length, 1);
+  });
+
+  await t.test('a staged creation must precede its dependent note in the same save', async () => {
+    const one = await create('Staged');
+    const id = open(one).next.id;
+    await memory.withScope(async () => {
+      Result.unwrap(memory.stage(one));
+      const two = await attach(id);
+      for (const batch of [[two], [two, one]]) {
+        assert.deepEqual(await writer.save(batch), conflict);
+      }
+      Result.unwrap(await writer.save([one, two]));
+      assert.equal(memory.findBy('book', { id }), undefined);
+      assert.equal(Result.unwrap(await notes.findById(open(two).next.id)).bookId, id);
+    });
+  });
+
+  await t.test('each assertion reads the version at its own position in the batch', async () => {
+    const initial = await create('Initial');
+    const id = open(initial).next.id;
+    Result.unwrap(await writer.save([initial]));
+    const edit = async title => Result.unwrap(await book.update({
+      input: { id, title, pages: [] }, actor: {},
+    })).persistable;
+    await memory.withScope(async () => {
+      const update = await edit('Updated');
+      Result.unwrap(memory.stage(update));
+      const dependent = await attach(id);
+      assert.deepEqual(await writer.save([dependent]), conflict);
+      assert.deepEqual(await writer.save([dependent, update]), conflict);
+      Result.unwrap(await writer.save([update, dependent]));
+      assert.equal((await read(id)).version, 2);
+    });
+    const escaped = await memory.withScope(async () => {
+      const update = await edit('Losing');
+      Result.unwrap(memory.stage(update));
+      const dependent = await attach(id);
+      await sql`UPDATE book SET version=3, title='Winning' WHERE id=${id}`;
+      assert.deepEqual(await writer.save([dependent, update]), conflict);
+      assert.equal(Result.unwrap(await notes.findById(open(dependent).next.id)), null);
+      assert.deepEqual(await writer.save([update, dependent]), conflict);
+      return dependent;
+    });
+    Result.unwrap(await writer.save([escaped]));
+    assert.equal((await read(id)).title, 'Winning');
+  });
+
+  await t.test('a stale assertion rolls back a preceding update, but can run before it', async () => {
+    const initial = await create('Before');
+    const id = open(initial).next.id;
+    Result.unwrap(await writer.save([initial]));
+    const dependent = await attach(id);
+    const update = Result.unwrap(await book.update({
+      input: { id, title: 'After', pages: [] }, actor: {},
+    })).persistable;
+    assert.deepEqual(await writer.save([update, dependent]), conflict);
+    assert.equal((await read(id)).version, 1);
+    Result.unwrap(await writer.save([dependent, update]));
+    assert.equal((await read(id)).version, 2);
+  });
+
+  await t.test('reference locks survive until the outer commit or rollback', async () => {
+    const original = await create('Locked');
+    const id = open(original).next.id;
+    Result.unwrap(await writer.save([original]));
+    const dependent = await attach(id);
+    const abort = Result.fail({ code: 'CANCELLED' });
+    const result = await db.withResultTransaction(async tx => {
+      Result.unwrap(await new Repository(tx, memory).save([dependent]));
+      await assert.rejects(
+        sql.begin(async other => {
+          await other`SET LOCAL lock_timeout = '100ms'`;
+          await other`UPDATE book SET version=2 WHERE id=${id}`;
+        }),
+        { code: '55P03' },
+      );
+      return abort;
+    });
+    assert.equal(result, abort);
+    assert.equal(Result.unwrap(await notes.findById(open(dependent).next.id)), null);
+    await sql`UPDATE book SET version=2 WHERE id=${id}`;
+    assert.deepEqual(await writer.save([dependent]), conflict);
+  });
+
+  await t.test('a changed or deleted reference prevents all writes, including legacy paths', async () => {
+    const one = await create('Observed');
+    const id = open(one).next.id;
+    Result.unwrap(await writer.save([one]));
+    const two = await attach(id);
+    const other = await create('Must roll back');
+    await sql`UPDATE book SET version=2 WHERE id=${id}`;
+    assert.deepEqual(await writer.save([other, two]), conflict);
+    assert.equal(await read(open(other).next.id), null);
+    assert.deepEqual(await notes.save(two), conflict);
+    assert.deepEqual(await notes.insertMany([two]), conflict);
+    await sql`DELETE FROM book WHERE id=${id}`;
+    assert.deepEqual(await writer.save([two]), conflict);
+  });
 
   await t.test('a later Result failure rolls back the book and pages and survives intact', async () => {
     const change = await create('Aborted', [{ id: 'aborted', body: 'draft' }]);

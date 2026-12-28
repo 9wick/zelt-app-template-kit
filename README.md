@@ -29,7 +29,7 @@ import * as schema from './src/infra/db/schema';
 repositoryPlugin({ schema })
 ```
 
-すべての Repository に `delete()` を生成します。呼び出しには domain-rules の `Deletable` が必要です。削除時に ID とバージョンを照合し、対象行がなければ `CONFLICT` を返します。
+モデル別の Repository に `delete()` を生成します。呼び出しには domain-rules の `Deletable` が必要です。削除時に ID とバージョンを照合し、対象行がなければ `CONFLICT` を返します。
 
 `zelt build` で次のファイルを生成します。
 
@@ -41,6 +41,43 @@ export { RepositoryMemory } from '../../generated/repository-models';
 ```
 
 生成先と import 先はテンプレートの規約に固定しています。生成コードは `@app/domain` と `@app/domain/id`、`@zeltjs/core`、Valibot、上表のランタイムに依存します。アプリには `src/infra/db/` の schema、DrizzleService、database-error の toServerError と violatedConstraint、`src/infra/id.service.ts` の IdService、`src/shared/server-error.ts` の Panic を残します。ID の接頭辞、制約と業務エラーの対応、検索条件、トランザクション境界はアプリが決めます。
+
+## 共通 Repository での保存
+
+`domain-rules@0.2.2-beta.4` を使い、`zelt build` で再生成します。`src/generated/repositories.ts` の `Repository` が複数モデルの Persistable を配列順に保存します。PostgreSQL の同じトランザクションで親子の変更を確定し、1件でも失敗すれば全件を戻します。外側にトランザクションがある場合はその確定まで保留されます。
+
+```ts
+// 単体
+return repo.save([book]);
+
+// 独立した変更をまとめる場合
+return repo.save([book, ...authors]);
+```
+
+`repo.save([])` は DB にアクセスせず成功します。後続のルールが保存前の値を読むときだけ、同じ RepositoryMemory を共有するスコープで stage します。
+
+```ts
+return memory.withScope(async () => {
+  const created = await book.create({ input, actor });
+  if (Result.isFailure(created)) return created;
+  const one = created.value.persistable;
+  const staged = memory.stage(one);
+  if (Result.isFailure(staged)) return staged;
+
+  const added = await note.create({ input: { bookId: open(one).next.id }, actor });
+  if (Result.isFailure(added)) return added;
+  return repo.save([one, added.value.persistable]);
+});
+```
+
+`assertUnchanged(findBook)` のように指定した参照は ID からテーブルを解決し、保存時に version を照合します。参照先を共有ロックし、更新対象は更新ロックを取ります。子行を含む変更が必ず親の version に反映されるモデルだけが対象です。集計結果や存在しないことの保証には使えません。port は ID と version を保ったコピーも返せます。
+
+各 Persistable の書き込み直前に、その時点の DB の版を照合します。たとえば A が Blog を v3 から v4 に更新し、B が Blog v4 を要求する場合、開始時が v3 なら `save([A, B])` は成功し、`save([B, A])` は失敗します。すでに別の更新で v4 になっていれば `save([B])` も成功します。同じ版に至った経緯や内容の一致までは保証しません。
+
+- `CONFLICT` は対象行や参照先が消えた場合、または版が異なる場合に返ります。新規作成でも発生します。
+- `DUPLICATE_WRITE` は同じ ID への重複書き込み、`UNSUPPORTED_ASSERTION` は対象を解決できない条件を示します。
+
+モデル別の save、insertMany、delete も参照条件を確認します。既存のエラーコードを網羅しているアプリは上記のコードを追加してください。D1 はローカルでの batch の検証段階で、生成先は PostgreSQL です。
 
 ## ID の定義と採番
 

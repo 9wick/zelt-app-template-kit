@@ -1,3 +1,4 @@
+import type { BookId } from '../../domain';
 import 'zelt-app-template-kit/repository/metadata';
 import { integer, pgTable, text } from 'drizzle-orm/pg-core';
 
@@ -15,3 +16,9 @@ export const pages = pgTable('page', {
     .meta({ repositoryChild: { field: 'pages', select: 'row' } }),
   body: text().notNull(),
 });
+
+export const notes = pgTable('note', {
+  id: text().primaryKey(),
+  bookId: text('book_id').$type<BookId>().notNull().references(() => books.id),
+  version: integer().notNull(),
+}).meta({ repository: true });
