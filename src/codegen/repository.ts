@@ -224,10 +224,7 @@ export class ${type}Repository {
     const missing: Domain.${type}Id[] = [];
     for (const id of new Set(ids)) {
       const hit = this.memory.findBy('${name}', { id });
-      if (hit) {
-        v.parse(${name}Ids.existed, hit.id);
-        found.push(hit as Domain.Existing${type});
-      }
+      if (hit) found.push({ ...hit, id: v.parse(${name}Ids.existed, hit.id) });
       else missing.push(id);
     }
     if (missing.length) {
@@ -249,7 +246,7 @@ export class ${type}Repository {
 
   async delete(change: Deletable<typeof Domain.${name}>): Result.ResultAsync<void, ConditionFailure | ${constraintError}> {
     const { pre, assertions } = open(change);
-    return execute<ConditionFailure | ${constraintError}>(this.db.client, this.memory, [{ source: change, pre, assertions }], async client => {
+    return execute<ConditionFailure | ${constraintError}>(this.db.client, this.memory, [{ pre, assertions }], async client => {
       try {
         const result = await client.delete(${table})
           .where(and(eq(${table}.id, pre.id), eq(${table}.version, pre.version)));
@@ -263,8 +260,12 @@ export class ${type}Repository {
 
   async insertMany(changes: readonly Persistable<typeof Domain.${name}, 'create'>[]) {
     if (!changes.length) return Result.succeed();
-    const entries = changes.map(source => ({ source, ...open(source) }));
-    return execute<ConditionFailure | ${constraintError}>(${client}, this.memory, entries, async client => {
+    const entries = changes.map(prepare${type});
+    if (entries.some(entry => entry.assertions.length)) {
+      return execute<ConditionFailure | ${constraintError}, typeof entries[number]>(
+        ${client}, this.memory, entries, write${type});
+    }
+    return commit<ConditionFailure | ${constraintError}>(${client}, this.memory, entries, async client => {
       const models = entries.map(entry => entry.next);
       try {
         await client.insert(${table}).values(models.map(${name}Insert));
@@ -282,7 +283,7 @@ function prepare${type}(source: Persistable<typeof Domain.${name}>) {
   if (pre !== null && !(next.version > pre.version)) {
     throw toServerError(new Error('${name}.version must increase on update'), '${name}.save');
   }
-  return { source, pre, next, assertions };
+  return { pre, next, assertions };
 }
 
 async function write${type}(client: Client, { pre, next }: ReturnType<typeof prepare${type}>) {
@@ -361,7 +362,6 @@ const createIndexes = () => ({ ${models.map((m) => `${m.name}: new Map<Domain.${
 export class RepositoryMemory {
   private readonly memory = createRepositoryMemory<Models, Keys>(createIndexes, Panic);
   readonly withScope = this.memory.withScope;
-  readonly stagedSource = this.memory.stagedSource;
   stage(change: Change): ReturnType<typeof this.memory.stage>;
   stage<K extends keyof Models>(model: K, change: Persistable<Models[NoInfer<K>]>): ReturnType<typeof this.memory.stage>;
   stage(...args: [Change] | [keyof Models, Change]) {
@@ -405,19 +405,18 @@ ${models.length ? commonRepository(models) : ''}`,
 function commonRepository(models: Model[]) {
   return `
 type Client = DrizzleService['client'];
-type Entry = Parameters<typeof versionConditions>[0][number];
+type Entry = Parameters<typeof versionConditions>[0];
 type SaveError<C> = ConditionFailure ${models.filter(m => Object.keys(m.constraintErrors).length).map(({name}) =>
   `| (C extends Persistable<typeof Domain.${name}> ? Result.InferFailure<typeof ${name}SaveFailure> : never)`).join('\n  ')};
 
-async function execute<E>(
-  db: Client, memory: RepositoryMemory, entries: readonly Entry[],
-  write: (client: Client) => Result.ResultAsync<void, E>,
+function execute<E, T extends Entry = Entry>(
+  db: Client, memory: RepositoryMemory, entries: readonly T[],
+  write: (client: Client, entry: T) => Result.ResultAsync<void, E>,
 ): Result.ResultAsync<void, E | ConditionFailure> {
-  const conditions = versionConditions(entries, id => modelFor(id) !== undefined, memory.stagedSource);
-  if (Result.isFailure(conditions)) return conditions;
-  const saved = await withResultTransaction<[Client], void, E | ConditionFailure>(
-    fn => db.transaction(tx => fn(tx)),
-    async client => {
+  return commit<E | ConditionFailure>(db, memory, entries, async client => {
+    for (const entry of entries) {
+      const conditions = versionConditions(entry, id => modelFor(id) !== undefined);
+      if (Result.isFailure(conditions)) return conditions;
       for (const { id, version, write: exclusive } of conditions.value) {
         switch (modelFor(id)) {
           ${models.map(({name,binding}) => `case '${name}': {
@@ -430,12 +429,29 @@ async function execute<E>(
           }`).join('\n          ')}
         }
       }
-      return write(client);
-    },
+      const result = await write(client, entry);
+      if (Result.isFailure(result)) return result;
+    }
+    return Result.succeed();
+  });
+}
+
+async function commit<E>(
+  db: Client, memory: RepositoryMemory, entries: readonly Entry[],
+  run: (client: Client) => Result.ResultAsync<void, E>,
+): Result.ResultAsync<void, E | ConditionFailure> {
+  const ids = new Set<string>();
+  for (const { next, pre } of entries) {
+    const id = (next ?? pre!).id;
+    if (!modelFor(id)) return Result.fail({ step: 'save', error: { code: 'UNSUPPORTED_ASSERTION' } } as const);
+    if (ids.has(id)) return Result.fail({ step: 'save', error: { code: 'DUPLICATE_WRITE' } } as const);
+    ids.add(id);
+  }
+  const saved = await withResultTransaction<[Client], void, E>(
+    fn => db.transaction(tx => fn(tx)), run,
   );
   if (Result.isSuccess(saved)) {
-    for (const { next, pre } of entries) {
-      const id = (next ?? pre!).id;
+    for (const id of ids) {
       switch (modelFor(id)) {
         ${models.map(({name}) => `case '${name}': memory.invalidate('${name}', v.parse(${name}Ids.id, id)); break;`).join('\n        ')}
       }
@@ -455,17 +471,12 @@ export class Repository {
   async save(changes: readonly Change[]): Result.ResultAsync<void, SaveError<Change>> {
     if (!changes.length) return Result.succeed();
     const entries = changes.map(source => ({ source, ...openChange(source) }));
-    return execute<SaveError<Change>>(this.db.client, this.memory, entries, async client => {
-      for (const { source, next } of entries) {
-        switch (modelFor(next.id)) {
-          ${models.map(({name,type}) => `case '${name}': {
-            const result = await write${type}(client, prepare${type}(source as Persistable<typeof Domain.${name}>));
-            if (Result.isFailure(result)) return result;
-            break;
-          }`).join('\n          ')}
-        }
+    return execute<SaveError<Change>, typeof entries[number]>(this.db.client, this.memory, entries, async (client, { source, next }) => {
+      switch (modelFor(next.id)) {
+        ${models.map(({name,type}) => `case '${name}':
+          return write${type}(client, prepare${type}(source as Persistable<typeof Domain.${name}>));`).join('\n        ')}
+        default: return Result.fail({ step: 'save', error: { code: 'UNSUPPORTED_ASSERTION' } } as const);
       }
-      return Result.succeed();
     });
   }
 }

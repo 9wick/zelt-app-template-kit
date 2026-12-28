@@ -8,7 +8,6 @@ type SaveCode = Result.InferFailure<ReturnType<BookRepository['save']>>['error']
 const saveMessages = {
   TITLE_TAKEN: 'Title already in use',
   UNSUPPORTED_ASSERTION: 'Unsupported condition',
-  INVALID_STAGE: 'Missing staged change',
   DUPLICATE_WRITE: 'Repeated change',
   CONFLICT: 'Book changed',
 } satisfies Record<SaveCode, string>;

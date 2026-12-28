@@ -86,7 +86,7 @@ test('generated repositories in a consumer application', async (t) => {
       Result.unwrap(memory.stage(one));
       const two = await attach(id);
       for (const batch of [[two], [two, one]]) {
-        assert.equal((await writer.save(batch)).error.error.code, 'INVALID_STAGE');
+        assert.deepEqual(await writer.save(batch), conflict);
       }
       Result.unwrap(await writer.save([one, two]));
       assert.equal(memory.findBy('book', { id }), undefined);
@@ -94,7 +94,7 @@ test('generated repositories in a consumer application', async (t) => {
     });
   });
 
-  await t.test('staged updates require the original change even if a competing write reaches its version', async () => {
+  await t.test('each assertion reads the version at its own position in the batch', async () => {
     const initial = await create('Initial');
     const id = open(initial).next.id;
     Result.unwrap(await writer.save([initial]));
@@ -104,7 +104,10 @@ test('generated repositories in a consumer application', async (t) => {
     await memory.withScope(async () => {
       const update = await edit('Updated');
       Result.unwrap(memory.stage(update));
-      Result.unwrap(await writer.save([update, await attach(id)]));
+      const dependent = await attach(id);
+      assert.deepEqual(await writer.save([dependent]), conflict);
+      assert.deepEqual(await writer.save([dependent, update]), conflict);
+      Result.unwrap(await writer.save([update, dependent]));
       assert.equal((await read(id)).version, 2);
     });
     const escaped = await memory.withScope(async () => {
@@ -112,12 +115,27 @@ test('generated repositories in a consumer application', async (t) => {
       Result.unwrap(memory.stage(update));
       const dependent = await attach(id);
       await sql`UPDATE book SET version=3, title='Winning' WHERE id=${id}`;
-      assert.equal((await writer.save([dependent])).error.error.code, 'INVALID_STAGE');
+      assert.deepEqual(await writer.save([dependent, update]), conflict);
+      assert.equal(Result.unwrap(await notes.findById(open(dependent).next.id)), null);
       assert.deepEqual(await writer.save([update, dependent]), conflict);
       return dependent;
     });
-    assert.equal((await writer.save([escaped])).error.error.code, 'INVALID_STAGE');
+    Result.unwrap(await writer.save([escaped]));
     assert.equal((await read(id)).title, 'Winning');
+  });
+
+  await t.test('a stale assertion rolls back a preceding update, but can run before it', async () => {
+    const initial = await create('Before');
+    const id = open(initial).next.id;
+    Result.unwrap(await writer.save([initial]));
+    const dependent = await attach(id);
+    const update = Result.unwrap(await book.update({
+      input: { id, title: 'After', pages: [] }, actor: {},
+    })).persistable;
+    assert.deepEqual(await writer.save([update, dependent]), conflict);
+    assert.equal((await read(id)).version, 1);
+    Result.unwrap(await writer.save([dependent, update]));
+    assert.equal((await read(id)).version, 2);
   });
 
   await t.test('reference locks survive until the outer commit or rollback', async () => {

@@ -4,9 +4,8 @@ import { Result } from '@praha/byethrow';
 import { versionConditions, versionConflict } from 'zelt-app-template-kit/repository';
 
 const check = (...values) => versionConditions(
-  [{ source: {}, pre: null, next: { id: 'note', version: 1 }, assertions: values.map(value => ({ value })) }],
+  { pre: null, next: { id: 'note', version: 1 }, assertions: values.map(value => ({ value })) },
   id => ['book', 'note'].includes(id),
-  () => undefined,
 );
 
 test('unknown and unversioned references cannot silently drop a condition', () => {
