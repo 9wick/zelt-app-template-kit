@@ -173,7 +173,10 @@ function describeTable(table: PgTable, binding: string, children: readonly Child
 
 type Model = ReturnType<typeof describeTable>;
 
-function repository({ binding, name, type, fields, children, constraintErrors }: Model) {
+type Target = 'pg-rls' | 'pg';
+
+function repository({ binding, name, type, fields, children, constraintErrors }: Model, target: Target) {
+  const scopedReads = target === 'pg-rls';
   const table = `schema.${binding}`;
   const selections = [
     ...fields.map((f) => `${f.key}: ${table}.${f.key}`),
@@ -205,13 +208,12 @@ const ${name}Insert = (next: Domain.${type}) => ({
 export class ${type}Repository {
   constructor(
     private readonly ids = inject(IdService),
-    private readonly db: { readonly transactionClient: Client } = inject(DrizzleService),
+    private readonly db: { readonly transactionClient: Client${scopedReads ? '' : "; readonly client: Pick<Client, 'select'>"} } = inject(DrizzleService),
     private readonly memory = inject(RepositoryMemory),
   ) {}
 
   newId(): Result.Result<Domain.${type}IdNew, never> {
-    void this.db.transactionClient;
-    return Result.succeed(this.ids.next('${name}'));
+    ${scopedReads ? 'void this.db.transactionClient;\n    ' : ''}return Result.succeed(this.ids.next('${name}'));
   }
 
   async findById(id: Domain.${type}Id): Result.ResultAsync<Domain.Existing${type} | null, never> {
@@ -220,7 +222,7 @@ export class ${type}Repository {
   }
 
   async findByIds(ids: readonly Domain.${type}Id[]): Promise<readonly Domain.Existing${type}[]> {
-    const client = this.db.transactionClient;
+    const client = this.db.${scopedReads ? 'transactionClient' : 'client'};
     const found: Domain.Existing${type}[] = [];
     const missing: Domain.${type}Id[] = [];
     for (const id of new Set(ids)) {
@@ -308,7 +310,16 @@ async function write${type}(client: Client, { pre, next }: ReturnType<typeof pre
 `;
 }
 
-export function repositoryPlugin({ schema }: { schema: Record<string, unknown> }): ZeltPlugin {
+export function repositoryPlugin({
+  schema,
+  target = 'pg-rls',
+}: {
+  schema: Record<string, unknown>;
+  target?: Target;
+}): ZeltPlugin {
+  if (target !== 'pg-rls' && target !== 'pg') {
+    throw new Error(`Unsupported repository target: ${target}`);
+  }
   return {
     name: 'drizzle-repository',
     async preBuild(context) {
@@ -397,7 +408,7 @@ import { IdService } from '../infra/id.service';
 import { childTable, createConstraintFailure, versionConflict, versionConditions, type ConditionFailure } from 'zelt-app-template-kit/repository';
 import { RepositoryMemory, modelFor, openChange, type Change } from './repository-models';
 const constraintFailure = createConstraintFailure({ toServerError, violatedConstraint });
-${models.map(repository).join('\n')}
+${models.map(model => repository(model, target)).join('\n')}
 ${models.length ? commonRepository(models) : ''}`,
       );
       return undefined;

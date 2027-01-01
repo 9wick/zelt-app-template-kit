@@ -26,8 +26,17 @@ import { repositoryPlugin } from 'zelt-app-template-kit/codegen';
 import * as schema from './src/infra/db/schema';
 
 // defineConfig の plugins 配列に追加
-repositoryPlugin({ schema })
+repositoryPlugin({ schema, target: 'pg' })
 ```
+
+`target` は生成時に選びます。変更後は `zelt build` で再生成してください。
+
+| target | 採番・検索 | save・insertMany・delete |
+| --- | --- | --- |
+| `pg-rls`（省略時） | スコープ必須。検索には `transactionClient` を使用 | スコープ必須 |
+| `pg` | スコープ不要。検索には `client` を使用 | スコープ必須 |
+
+`pg-rls` はトランザクション内でテナント情報などを設定するアプリ向けです。RLS の有効化、ポリシー定義、接続へのテナント情報の設定はアプリ側で行います。キャッシュや stage を使う場合も、異なるテナント間でメモリのスコープを共有しないでください。
 
 モデル別の Repository に `delete()` を生成します。呼び出しには domain-rules の `Deletable` が必要です。削除時に ID とバージョンを照合し、対象行がなければ `CONFLICT` を返します。
 
@@ -46,7 +55,15 @@ export { RepositoryMemory } from '../../generated/repository-models';
 
 `domain-rules@0.2.2-beta.4` を使い、`zelt build` で再生成します。`src/generated/repositories.ts` の `Repository` が複数モデルの Persistable を配列順に保存します。トランザクション境界はユースケースが決めます。生成した Repository は DrizzleService から Zelt の現在のコンテキストにある接続を取得します。非同期処理をまたいで接続を共有するため、アプリの起動時に `@zeltjs/core/async-context` の `enableAsyncContext()` を呼びます。
 
-再生成後は、ユースケースで最初に Repository を呼ぶ前に `db.withResultTransaction` を開きます。採番や検索を行うドメインルールもスコープに含めてください。生成した Repository は `transactionClient` だけを使います。スコープ外ではキャッシュに値がある場合や空配列でも `MISSING_TRANSACTION` になります。
+`pg` では、採番や検索を行うルールを実行し、保存時にだけユースケースで `db.withResultTransaction` を開けます。スコープ内で検索すると、Zelt の `client` がそのトランザクションの接続を返します。
+
+```ts
+const created = await book.create({ input, actor });
+if (Result.isFailure(created)) return created;
+return db.withResultTransaction(() => repo.save([created.value.persistable]));
+```
+
+`pg-rls` では、採番・検索を含めて最初の Repository 呼び出し前にスコープを開きます。キャッシュに値がある場合も同じです。両モードとも、スコープ外で書き込むと空配列でも `MISSING_TRANSACTION` になります。
 
 スコープの終了時に Success ならコミットし、Failure または例外ならロールバックします。既にスコープ内にいる場合はそのまま Repository を呼びます。Repository はセーブポイントを作らないため、途中の Failure を成功に変えると先行する変更が確定するおそれがあります。
 

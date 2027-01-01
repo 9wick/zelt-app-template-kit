@@ -17,13 +17,12 @@ import * as schema from './fixture/src/infra/db/schema.ts';
 import { DrizzleService } from './fixture/src/infra/db/drizzle.service.ts';
 import { IdService } from './fixture/src/infra/id.service.ts';
 
-test('generated repositories in a consumer application', async (t) => {
-  enableAsyncContext();
+async function generate(t, target) {
   await mkdir('.tmp', { recursive: true });
   const cwd = await mkdtemp(resolve('.tmp', 'consumer-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   await cp('test/fixture', cwd, { recursive: true });
-  await repositoryPlugin({ schema }).preBuild({ cwd, registerGeneratedFile() {} });
+  await repositoryPlugin({ schema, target }).preBuild({ cwd, registerGeneratedFile() {} });
   execFileSync(
     process.execPath,
     [fileURLToPath(import.meta.resolve('typescript/bin/tsc')), '-p', cwd],
@@ -37,6 +36,12 @@ test('generated repositories in a consumer application', async (t) => {
   const { RepositoryMemory } = await import(
     pathToFileURL(resolve(cwd, 'src/generated/repository-models.ts'))
   );
+  return { BookRepository, NoteRepository, Repository, RepositoryMemory };
+}
+
+test('generated repositories in a consumer application', async (t) => {
+  enableAsyncContext();
+  const { BookRepository, NoteRepository, Repository, RepositoryMemory } = await generate(t);
   const container = await new PostgreSqlContainer('postgres:17.2').start();
   const sql = postgres(container.getConnectionUri());
   t.after(async () => {
@@ -73,6 +78,44 @@ test('generated repositories in a consumer application', async (t) => {
 
   const attach = async (bookId) =>
     (await inScope(() => note.create({ input: { bookId }, actor: {} }))).persistable;
+
+  await t.test('pg allows unscoped reads and joins the use case transaction for writes', async (t) => {
+    const pg = await generate(t, 'pg');
+    const cache = new pg.RepositoryMemory();
+    const reader = new pg.BookRepository(new IdService(), db, cache);
+    const repository = new pg.Repository(db, cache);
+    const { book } = bind([bookRules], {
+      providers: [
+        provide(newBookId, () => reader.newId()),
+        provide(findBook, (id) => reader.findById(id)),
+        provide(clock, Date.now),
+      ],
+    });
+    const { persistable } = Result.unwrap(await book.create({
+      input: { title: 'General PG', pages: [] }, actor: {},
+    }));
+    const id = open(persistable).next.id;
+    const find = async () => Result.unwrap(await reader.findById(id));
+    assert.equal(await find(), null);
+    const missing = { message: 'MISSING_TRANSACTION' };
+    await assert.rejects(repository.save([persistable]), missing);
+    await assert.rejects(reader.save(persistable), missing);
+    await assert.rejects(reader.insertMany([persistable]), missing);
+    const failure = Result.fail('cancel');
+    const result = await db.withResultTransaction(async () => {
+      Result.unwrap(await repository.save([persistable]));
+      assert.equal((await find()).title, 'General PG');
+      return failure;
+    });
+    assert.equal(result, failure);
+    assert.equal(await find(), null);
+    await inScope(() => reader.save(persistable));
+    assert.equal((await find()).title, 'General PG');
+    const { deletable } = Result.unwrap(await book.delete({ input: { id }, actor: {} }));
+    await assert.rejects(reader.delete(deletable), missing);
+    await inScope(() => reader.delete(deletable));
+    assert.equal(await find(), null);
+  });
 
   await t.test('array saves are atomic, including empty and duplicate batches', async () => {
     Result.unwrap(await save([]));
