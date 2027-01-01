@@ -1,6 +1,7 @@
 import type { Persistable } from 'domain-rules';
-import type { book, note } from './domain';
+import type { book, note, BookIdNew, ExistingBook } from './domain';
 import type { Result } from '@praha/byethrow';
+import type { RepositoryMemory } from './generated/repository-models';
 import type { BookRepository, Repository } from './generated/repositories';
 
 type SaveCode = Result.InferFailure<ReturnType<BookRepository['save']>>['error']['code'];
@@ -35,4 +36,20 @@ export function checkBatch(
   repo.save(one, two);
   // @ts-expect-error Only registered sealed changes can be saved.
   repo.save([{ id: 'unregistered', version: 1 }]);
+}
+
+export function checkMemory(memory: RepositoryMemory, id: BookIdNew, existing: ExistingBook) {
+  memory.cacheMany('book', [existing]);
+  // @ts-expect-error An issued ID alone cannot establish existence through the cache.
+  memory.cacheMany('book', [{ ...existing, id }]);
+
+  const hit: Readonly<ExistingBook> | undefined = memory.findBy('book', { id });
+  const staged: Readonly<ExistingBook> | undefined = memory.staged('book')?.get(id);
+  if (staged) {
+    // @ts-expect-error A lookup does not issue a new ID.
+    const issued: BookIdNew = staged.id;
+  }
+  // @ts-expect-error The lookup does not promote the caller's ID.
+  const promoted: ExistingBook['id'] = id;
+  return { hit, staged };
 }
