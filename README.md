@@ -44,30 +44,36 @@ export { RepositoryMemory } from '../../generated/repository-models';
 
 ## 共通 Repository での保存
 
-`domain-rules@0.2.2-beta.4` を使い、`zelt build` で再生成します。`src/generated/repositories.ts` の `Repository` が複数モデルの Persistable を配列順に保存します。PostgreSQL の同じトランザクションで親子の変更を確定し、1件でも失敗すれば全件を戻します。外側にトランザクションがある場合はその確定まで保留されます。
+`domain-rules@0.2.2-beta.4` を使い、`zelt build` で再生成します。`src/generated/repositories.ts` の `Repository` が複数モデルの Persistable を配列順に保存します。トランザクション境界はユースケースが決めます。生成した Repository は DrizzleService から Zelt の現在のコンテキストにある接続を取得します。非同期処理をまたいで接続を共有するため、アプリの起動時に `@zeltjs/core/async-context` の `enableAsyncContext()` を呼びます。
+
+再生成後は、ユースケースで最初に Repository を呼ぶ前に `db.withResultTransaction` を開きます。採番や検索を行うドメインルールもスコープに含めてください。生成した Repository は `transactionClient` だけを使います。スコープ外ではキャッシュに値がある場合や空配列でも `MISSING_TRANSACTION` になります。
+
+スコープの終了時に Success ならコミットし、Failure または例外ならロールバックします。既にスコープ内にいる場合はそのまま Repository を呼びます。Repository はセーブポイントを作らないため、途中の Failure を成功に変えると先行する変更が確定するおそれがあります。
 
 ```ts
 // 単体
-return repo.save([book]);
+return db.withResultTransaction(() => repo.save([book]));
 
 // 独立した変更をまとめる場合
-return repo.save([book, ...authors]);
+return db.withResultTransaction(() => repo.save([book, ...authors]));
 ```
 
-`repo.save([])` は DB にアクセスせず成功します。後続のルールが保存前の値を読むときだけ、同じ RepositoryMemory を共有するスコープで stage します。
+スコープ内の `repo.save([])` は書き込みを行わず成功します。後続のルールが保存前の値を読むときだけ、同じ RepositoryMemory を共有するスコープで stage します。
 
 ```ts
-return memory.withScope(async () => {
-  const created = await book.create({ input, actor });
-  if (Result.isFailure(created)) return created;
-  const one = created.value.persistable;
-  const staged = memory.stage(one);
-  if (Result.isFailure(staged)) return staged;
+return db.withResultTransaction(() =>
+  memory.withScope(async () => {
+    const created = await book.create({ input, actor });
+    if (Result.isFailure(created)) return created;
+    const one = created.value.persistable;
+    const staged = memory.stage(one);
+    if (Result.isFailure(staged)) return staged;
 
-  const added = await note.create({ input: { bookId: open(one).next.id }, actor });
-  if (Result.isFailure(added)) return added;
-  return repo.save([one, added.value.persistable]);
-});
+    const added = await note.create({ input: { bookId: open(one).next.id }, actor });
+    if (Result.isFailure(added)) return added;
+    return repo.save([one, added.value.persistable]);
+  }),
+);
 ```
 
 `assertUnchanged(findBook)` のように指定した参照は ID からテーブルを解決し、保存時に version を照合します。参照先を共有ロックし、更新対象は更新ロックを取ります。子行を含む変更が必ず親の version に反映されるモデルだけが対象です。集計結果や存在しないことの保証には使えません。port は ID と version を保ったコピーも返せます。
@@ -115,7 +121,7 @@ ID は接頭辞を含めて30文字です。接頭辞と `c` に続けて、36�
 
 ## トランザクションと DB エラー
 
-テンプレートの `DrizzleService` では、接続管理と Zelt のトランザクション管理を維持し、次の3箇所で kit を使います。
+テンプレートの `DrizzleService` では、`@zeltjs/db` の `DatabaseService` が ALS で現在の接続を伝播します。次の3箇所で kit を使います。
 
 ```ts
 import { rejectNestedTransaction, requireTransaction, withResultTransaction } from 'zelt-app-template-kit/db';
