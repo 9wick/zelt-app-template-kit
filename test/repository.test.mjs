@@ -134,6 +134,9 @@ test('generated repositories in a consumer application', async (t) => {
     const id = open(one).next.id;
     await memory.withScope(async () => {
       Result.unwrap(memory.stage(one));
+      assert.deepEqual(memory.findBy('book', { id }), open(one).next);
+      assert.deepEqual(memory.staged('book').get(id), open(one).next);
+      assert.equal(open(one).pre, null);
       const two = await attach(id);
       for (const batch of [[two], [two, one]]) {
         assert.deepEqual(await save(batch), conflict);

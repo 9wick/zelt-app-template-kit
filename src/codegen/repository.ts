@@ -227,7 +227,7 @@ export class ${type}Repository {
     const missing: Domain.${type}Id[] = [];
     for (const id of new Set(ids)) {
       const hit = this.memory.findBy('${name}', { id });
-      if (hit) found.push({ ...hit, id: v.parse(${name}Ids.existed, hit.id) });
+      if (hit) found.push({ ...hit });
       else missing.push(id);
     }
     if (missing.length) {
@@ -362,6 +362,7 @@ import { Panic } from '../shared/server-error';
 
 export type Models = { ${models.map((m) => `${m.name}: typeof Domain.${m.name}`).join('; ')} };
 export type Keys = { ${models.map((m) => `${m.name}: Domain.${m.type}Id`).join('; ')} };
+type ExistingRows = { ${models.map(m => `${m.name}: Readonly<Domain.Existing${m.type}>`).join('; ')} };
 export type Change = { [K in keyof Models]: Persistable<Models[K]> }[keyof Models];
 type Row = { readonly id: string; readonly version: number };
 export function openChange(change: Change) {
@@ -385,9 +386,15 @@ export class RepositoryMemory {
     if (!model || (args.length === 2 && args[0] !== model)) throw new Panic({ kind: 'INVALID_MODEL' });
     return this.memory.stage(model, change);
   }
-  readonly cacheMany = this.memory.cacheMany;
-  readonly findBy = this.memory.findBy;
-  readonly staged = this.memory.staged;
+  readonly cacheMany: <K extends keyof Models>(model: K, rows: readonly ExistingRows[NoInfer<K>][]) => void = this.memory.cacheMany;
+
+  // Staging establishes existence in this scope without changing the original write.
+  readonly findBy = this.memory.findBy as <K extends keyof Models>(
+    model: K, key: { id: Keys[NoInfer<K>] },
+  ) => ExistingRows[K] | undefined;
+  readonly staged = this.memory.staged as <K extends keyof Models>(
+    model: K,
+  ) => ReadonlyMap<Keys[K], ExistingRows[K]> | undefined;
   readonly invalidate = this.memory.invalidate;
 }
 `,

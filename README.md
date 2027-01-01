@@ -115,7 +115,7 @@ export type IdModel = keyof typeof idPrefix;
 export const { entityId, idPattern } = createIdSchemas(idPrefix);
 ```
 
-`entityId('room')` は入力用の `id`、新規採番用の `issued`、保存済みの `existed`、新規と保存済みの両方を受ける `assigned` を返します。新規と保存済みは型で区別し、文字列の検証には同じ `idPattern('room')` を使います。
+`entityId('room')` は入力用の `id`、新規採番用の `issued`、存在確認済みの `existed`、両方を受ける `assigned` を返します。文字列の検証には同じ `idPattern('room')` を使い、スキーマ自体は存在確認を行いません。
 
 `server/src/infra/id.service.ts` では、サービスごとに採番関数を1つ作ります。
 
@@ -192,4 +192,6 @@ export { advanceVersion, VersionSchema } from 'zelt-app-template-kit/version';
 
 `createRepositoryMemory<Models, Keys>(createIndexes, Panic)` にモデル名から domain-rules のモデル型への対応、同じ名前から ID 型への対応を渡します。`createIndexes` は呼び出しごとにモデル別の新しい Map を返します。`Panic` はスコープの誤用や新規 ID 衝突を受け取るエラーコンストラクタです。
 
-`withScope` 内で `cacheMany` に取得済みの行を渡し、`stage` に検証済みの Persistable を渡します。`findBy` は未保存変更、キャッシュの順に検索し、見つからなければ undefined を返します。DB への問い合わせと保存後の `invalidate` は生成された Repository が行います。スコープを抜けると変更とキャッシュは破棄されます。
+生成された `RepositoryMemory` の `findBy` と `staged` は、同じスコープで stage した行も `ExistingRoom` などの存在確認済みの型で返します。元の `Persistable` は変わらず、新規作成した行はそのまま INSERT できます。
+
+`withScope` 内で `cacheMany` に存在確認済みの行を渡し、`stage` に検証済みの Persistable を渡します。`findBy` は未保存変更、キャッシュの順に検索し、見つからなければ undefined を返します。DB への問い合わせと保存後の `invalidate` は生成された Repository が行います。スコープを抜けると変更とキャッシュは破棄されます。
