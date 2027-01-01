@@ -64,6 +64,7 @@
     "@types/node": "26.6.12",
     "@zeltjs/cli": "0.15.1-beta.1",
     "@zeltjs/core": "0.15.1-beta.1",
+    "@zeltjs/db": "0.15.1-beta.1",
     "domain-rules": "0.2.2-beta.4",
     "drizzle-metadata": "0.0.1",
     "drizzle-orm": "0.45.4",

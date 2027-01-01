@@ -173,9 +173,11 @@ function describeTable(table: PgTable, binding: string, children: readonly Child
 
 type Model = ReturnType<typeof describeTable>;
 
-function repository({ binding, name, type, fields, children, constraintErrors }: Model) {
+type Target = 'pg-rls' | 'pg';
+
+function repository({ binding, name, type, fields, children, constraintErrors }: Model, target: Target) {
+  const scopedReads = target === 'pg-rls';
   const table = `schema.${binding}`;
-  const client = children.length ? 'this.db.transactionClient' : 'this.db.client';
   const selections = [
     ...fields.map((f) => `${f.key}: ${table}.${f.key}`),
     ...children.map((c) => `${c.field}: ${c.binding}Child.select(${table}.id)`),
@@ -206,12 +208,12 @@ const ${name}Insert = (next: Domain.${type}) => ({
 export class ${type}Repository {
   constructor(
     private readonly ids = inject(IdService),
-    private readonly db = inject(DrizzleService),
+    private readonly db: { readonly transactionClient: Client${scopedReads ? '' : "; readonly client: Pick<Client, 'select'>"} } = inject(DrizzleService),
     private readonly memory = inject(RepositoryMemory),
   ) {}
 
   newId(): Result.Result<Domain.${type}IdNew, never> {
-    return Result.succeed(this.ids.next('${name}'));
+    ${scopedReads ? 'void this.db.transactionClient;\n    ' : ''}return Result.succeed(this.ids.next('${name}'));
   }
 
   async findById(id: Domain.${type}Id): Result.ResultAsync<Domain.Existing${type} | null, never> {
@@ -220,6 +222,7 @@ export class ${type}Repository {
   }
 
   async findByIds(ids: readonly Domain.${type}Id[]): Promise<readonly Domain.Existing${type}[]> {
+    const client = this.db.${scopedReads ? 'transactionClient' : 'client'};
     const found: Domain.Existing${type}[] = [];
     const missing: Domain.${type}Id[] = [];
     for (const id of new Set(ids)) {
@@ -228,7 +231,7 @@ export class ${type}Repository {
       else missing.push(id);
     }
     if (missing.length) {
-      const rows = await this.db.client.select({
+      const rows = await client.select({
         id: ${table}.id, ${selections.join(', ')}
       }).from(${table}).where(inArray(${table}.id, missing));
       for (const row of rows) {
@@ -239,14 +242,16 @@ export class ${type}Repository {
   }
 
   async save(change: Persistable<typeof Domain.${name}>): Result.ResultAsync<void, ConditionFailure | ${constraintError}> {
+    const client = this.db.transactionClient;
     const entry = prepare${type}(change);
-    return execute<ConditionFailure | ${constraintError}>(${client}, this.memory, [entry],
-      client => write${type}(client, entry));
+    return execute<ConditionFailure | ${constraintError}>(client, this.memory, [entry],
+      () => write${type}(client, entry));
   }
 
   async delete(change: Deletable<typeof Domain.${name}>): Result.ResultAsync<void, ConditionFailure | ${constraintError}> {
+    const client = this.db.transactionClient;
     const { pre, assertions } = open(change);
-    return execute<ConditionFailure | ${constraintError}>(this.db.client, this.memory, [{ pre, assertions }], async client => {
+    return execute<ConditionFailure | ${constraintError}>(client, this.memory, [{ pre, assertions }], async () => {
       try {
         const result = await client.delete(${table})
           .where(and(eq(${table}.id, pre.id), eq(${table}.version, pre.version)));
@@ -259,13 +264,14 @@ export class ${type}Repository {
   }
 
   async insertMany(changes: readonly Persistable<typeof Domain.${name}, 'create'>[]) {
+    const client = this.db.transactionClient;
     if (!changes.length) return Result.succeed();
     const entries = changes.map(prepare${type});
     if (entries.some(entry => entry.assertions.length)) {
       return execute<ConditionFailure | ${constraintError}, typeof entries[number]>(
-        ${client}, this.memory, entries, write${type});
+        client, this.memory, entries, entry => write${type}(client, entry));
     }
-    return commit<ConditionFailure | ${constraintError}>(${client}, this.memory, entries, async client => {
+    return writeBatch<ConditionFailure | ${constraintError}>(this.memory, entries, async () => {
       const models = entries.map(entry => entry.next);
       try {
         await client.insert(${table}).values(models.map(${name}Insert));
@@ -304,7 +310,16 @@ async function write${type}(client: Client, { pre, next }: ReturnType<typeof pre
 `;
 }
 
-export function repositoryPlugin({ schema }: { schema: Record<string, unknown> }): ZeltPlugin {
+export function repositoryPlugin({
+  schema,
+  target = 'pg-rls',
+}: {
+  schema: Record<string, unknown>;
+  target?: Target;
+}): ZeltPlugin {
+  if (target !== 'pg-rls' && target !== 'pg') {
+    throw new Error(`Unsupported repository target: ${target}`);
+  }
   return {
     name: 'drizzle-repository',
     async preBuild(context) {
@@ -392,9 +407,8 @@ import * as schema from '../infra/db/schema';
 import { IdService } from '../infra/id.service';
 import { childTable, createConstraintFailure, versionConflict, versionConditions, type ConditionFailure } from 'zelt-app-template-kit/repository';
 import { RepositoryMemory, modelFor, openChange, type Change } from './repository-models';
-import { withResultTransaction } from 'zelt-app-template-kit/db';
 const constraintFailure = createConstraintFailure({ toServerError, violatedConstraint });
-${models.map(repository).join('\n')}
+${models.map(model => repository(model, target)).join('\n')}
 ${models.length ? commonRepository(models) : ''}`,
       );
       return undefined;
@@ -404,16 +418,16 @@ ${models.length ? commonRepository(models) : ''}`,
 
 function commonRepository(models: Model[]) {
   return `
-type Client = DrizzleService['client'];
+type Client = Pick<DrizzleService['transactionClient'], 'select' | 'insert' | 'update' | 'delete'>;
 type Entry = Parameters<typeof versionConditions>[0];
 type SaveError<C> = ConditionFailure ${models.filter(m => Object.keys(m.constraintErrors).length).map(({name}) =>
   `| (C extends Persistable<typeof Domain.${name}> ? Result.InferFailure<typeof ${name}SaveFailure> : never)`).join('\n  ')};
 
 function execute<E, T extends Entry = Entry>(
-  db: Client, memory: RepositoryMemory, entries: readonly T[],
-  write: (client: Client, entry: T) => Result.ResultAsync<void, E>,
+  client: Client, memory: RepositoryMemory, entries: readonly T[],
+  write: (entry: T) => Result.ResultAsync<void, E>,
 ): Result.ResultAsync<void, E | ConditionFailure> {
-  return commit<E | ConditionFailure>(db, memory, entries, async client => {
+  return writeBatch<E | ConditionFailure>(memory, entries, async () => {
     for (const entry of entries) {
       const conditions = versionConditions(entry, id => modelFor(id) !== undefined);
       if (Result.isFailure(conditions)) return conditions;
@@ -429,16 +443,16 @@ function execute<E, T extends Entry = Entry>(
           }`).join('\n          ')}
         }
       }
-      const result = await write(client, entry);
+      const result = await write(entry);
       if (Result.isFailure(result)) return result;
     }
     return Result.succeed();
   });
 }
 
-async function commit<E>(
-  db: Client, memory: RepositoryMemory, entries: readonly Entry[],
-  run: (client: Client) => Result.ResultAsync<void, E>,
+async function writeBatch<E>(
+  memory: RepositoryMemory, entries: readonly Entry[],
+  run: () => Result.ResultAsync<void, E>,
 ): Result.ResultAsync<void, E | ConditionFailure> {
   const ids = new Set<string>();
   for (const { next, pre } of entries) {
@@ -447,9 +461,7 @@ async function commit<E>(
     if (ids.has(id)) return Result.fail({ step: 'save', error: { code: 'DUPLICATE_WRITE' } } as const);
     ids.add(id);
   }
-  const saved = await withResultTransaction<[Client], void, E>(
-    fn => db.transaction(tx => fn(tx)), run,
-  );
+  const saved = await run();
   if (Result.isSuccess(saved)) {
     for (const id of ids) {
       switch (modelFor(id)) {
@@ -463,15 +475,16 @@ async function commit<E>(
 @Injectable()
 export class Repository {
   constructor(
-    private readonly db = inject(DrizzleService),
+    private readonly db: { readonly transactionClient: Client } = inject(DrizzleService),
     private readonly memory = inject(RepositoryMemory),
   ) {}
 
   save<C extends Change>(changes: readonly C[]): Result.ResultAsync<void, SaveError<C>>;
   async save(changes: readonly Change[]): Result.ResultAsync<void, SaveError<Change>> {
+    const client = this.db.transactionClient;
     if (!changes.length) return Result.succeed();
     const entries = changes.map(source => ({ source, ...openChange(source) }));
-    return execute<SaveError<Change>, typeof entries[number]>(this.db.client, this.memory, entries, async (client, { source, next }) => {
+    return execute<SaveError<Change>, typeof entries[number]>(client, this.memory, entries, async ({ source, next }) => {
       switch (modelFor(next.id)) {
         ${models.map(({name,type}) => `case '${name}':
           return write${type}(client, prepare${type}(source as Persistable<typeof Domain.${name}>));`).join('\n        ')}

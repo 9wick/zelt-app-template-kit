@@ -23,6 +23,9 @@ importers:
       '@zeltjs/core':
         specifier: 0.15.1-beta.1
         version: 0.15.1-beta.1(typescript@6.0.3)
+      '@zeltjs/db':
+        specifier: 0.15.1-beta.1
+        version: 0.15.1-beta.1(@zeltjs/core@0.15.1-beta.1(typescript@6.0.3))
       domain-rules:
         specifier: 0.2.2-beta.4
         version: 0.2.2-beta.4
@@ -505,6 +508,11 @@ packages:
 
   '@zeltjs/core@0.15.1-beta.1':
     resolution: {integrity: sha512-6bLYI0KnF7QTJurftOBWvTzJCRsp+t4iXbRWIMeqmfO9NiLXTw82L3XHfAB4FkPsxqGf6jPj4SUopVJMO/o3Rg==}
+
+  '@zeltjs/db@0.15.1-beta.1':
+    resolution: {integrity: sha512-J1xkk/bsYi2wkt+sP6KWkKESejI2gdc4H2C/L8pmvGVFdwJNta8a+cFkb56fgY7MCpST8+bNrljNugHKzrxWHA==}
+    peerDependencies:
+      '@zeltjs/core': 0.15.1-beta.1
 
   '@zeltjs/decorator-metadata@0.15.1-beta.1':
     resolution: {integrity: sha512-heGpVXNC6o6wWXiuj0PVQPR/oaN0zQ+2nR9r6Yy/0ZUEaYqUn7nymh102Rr/+s/G3wZuBFXw7weq3Xhw8EldEA==}
@@ -1426,6 +1434,10 @@ snapshots:
       node-inspect-extracted: 3.3.6
     transitivePeerDependencies:
       - typescript
+
+  '@zeltjs/db@0.15.1-beta.1(@zeltjs/core@0.15.1-beta.1(typescript@6.0.3))':
+    dependencies:
+      '@zeltjs/core': 0.15.1-beta.1(typescript@6.0.3)
 
   '@zeltjs/decorator-metadata@0.15.1-beta.1(typescript@6.0.3)':
     dependencies:
