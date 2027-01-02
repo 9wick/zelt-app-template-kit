@@ -1,10 +1,11 @@
 # zelt-app-template-kit
 
-[Zelt アプリテンプレート](https://github.com/9wick/zelt-drizzle-domainrules-graphql-template) の ID 採番、Repository 生成と永続化を支える Node.js 向け ESM パッケージです。公開バージョンは全機能で共通です。ルートからの一括 export はなく、利用する機能を直接 import します。
+[Zelt アプリテンプレート](https://github.com/9wick/zelt-drizzle-domainrules-graphql-template) の HTTP 応答、ID 採番、Repository 生成と永続化を支える Node.js 向け ESM パッケージです。公開バージョンは全機能で共通です。ルートからの一括 export はなく、利用する機能を直接 import します。
 
 | サブパス | 提供する機能 | 利用側で用意するパッケージ |
 | --- | --- | --- |
 | `/codegen` | Zelt の `repositoryPlugin` | `@zeltjs/cli`, `drizzle-metadata`, `drizzle-orm` |
+| `/command-reply` | `toCommandReply` によるコマンドの Result から HTTP 応答への変換 | `@praha/byethrow`, `@zeltjs/core` |
 | `/db` | Result によるロールバック、トランザクション境界の検証、PostgreSQL エラー分類 | `@praha/byethrow`, `postgres` |
 | `/repository` | 生成コードが使う子行の読み込みと差分更新、制約エラーの変換、楽観ロックの競合エラー | `drizzle-orm`, `drizzle-metadata`, `postgres`, `@praha/byethrow` |
 | `/repository/metadata` | Drizzle の `.meta()` と Repository 用の型拡張 | `drizzle-metadata`, `drizzle-orm` |
@@ -14,6 +15,10 @@
 | `/memory` | `createRepositoryMemory` による未保存変更とキャッシュの管理 | `domain-rules`, `@praha/byethrow` |
 
 各機能の peer は optional です。使用する機能に必要なものをアプリ側でインストールしてください。生成された Repository は実行時にもこのキットを使用するため、キットをサーバーの `dependencies` に追加します。
+
+## コマンドの HTTP 応答
+
+`import { toCommandReply } from "zelt-app-template-kit/command-reply"` で読み込み、コントローラーから `return toCommandReply(result)` を返します。成功時は値をそのまま返します。失敗時はエラー直下の `$` で始まるキーを本文と型から除き、HTTP 422 の JSON を返します。
 
 ## テンプレートへの組み込み
 
