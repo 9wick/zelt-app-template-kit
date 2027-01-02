@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import * as v from 'valibot';
-import { idDigits, idStart } from './format.js';
+import { idDigits, idFormat, sequenceLength } from './format.js';
 import { createIdSchemas } from './index.js';
 
 const slotsPerMs = 36n ** BigInt(idDigits.counter);
@@ -13,8 +13,9 @@ export const createIdGenerator = <Model extends string>(prefixes: Readonly<Recor
     // Carry into the timestamp on overflow and preserve order if the clock moves back.
     const first = BigInt(Date.now()) * slotsPerMs;
     last = first > last ? first : last + 1n;
-    const sequence = last.toString(36).padStart(idDigits.timestamp + idDigits.counter, '0');
-    const random = Array.from({ length: idDigits.random }, () => randomInt(36).toString(36)).join('');
-    return v.parse(entityId(model).issued, idStart(prefixes[model]) + sequence + random);
+    const sequence = last.toString(36).padStart(sequenceLength, '0');
+    const { start, randomLength } = idFormat(prefixes[model]);
+    const random = Array.from({ length: randomLength }, () => randomInt(36).toString(36)).join('');
+    return v.parse(entityId(model).issued, start + sequence + random);
   };
 };
