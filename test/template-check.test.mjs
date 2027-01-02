@@ -13,9 +13,9 @@ function fixture(t) {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, content);
   };
-  const run = (patterns = ['{category}/{action}.usecase.ts']) => {
+  const run = (config = { patterns: ['{category}/{action}.usecase.ts'], threshold: 1 }) => {
     write('template.config.json', JSON.stringify({
-      root: 'src', threshold: 1, patterns, ignore: ['generated/**', '**/*.test.ts'],
+      root: 'src', ignore: ['generated/**', '**/*.test.ts'], ...config,
     }));
     return spawnSync(process.execPath, [
       resolve('dist/template-check/cli.js'), join(dir, 'template.config.json'), join(dir, 'app'),
@@ -42,7 +42,7 @@ test('reports low scores, extra path levels and inconsistent repeated names toge
   write('app/src/order/order.usecase.ts', 'function add(order) { return order.delete(); }');
   write('app/src/order/other.usecase.ts', '');
   write('app/src/query/order/get.usecase.ts', '');
-  const result = run(['{category}/{category}.usecase.ts']);
+  const result = run({ threshold: 1, patterns: ['{category}/{category}.usecase.ts'] });
   assert.equal(result.status, 1);
   assert.match(result.stdout, /LOW .*order\/order.usecase.ts → book\/book.usecase.ts/);
   assert.match(result.stdout, /UNMATCHED order\/other.usecase.ts/);
@@ -54,9 +54,70 @@ test('rejects incomplete, ambiguous and unused template definitions', t => {
   write('src/book/a.usecase.ts', 'const a = 1;');
   write('src/extra.ts', '');
   write('app/src/book/a.usecase.ts', 'const a = 1;');
-  const result = run(['{category}/{action}.usecase.ts', 'book/{action}.usecase.ts', 'missing.ts']);
+  const result = run({ defaultThreshold: 1, strictDirs: ['.'], rules: [
+    { pattern: '{category}/{action}.usecase.ts' }, { pattern: 'book/{action}.usecase.ts' },
+    { pattern: 'missing.ts' },
+  ] });
   assert.equal(result.status, 2);
   assert.match(result.stderr, /UNMATCHED extra.ts/);
   assert.match(result.stderr, /AMBIGUOUS book\/a.usecase.ts/);
   assert.match(result.stderr, /NO_EXAMPLE missing.ts/);
+});
+
+test('checks required paths and limits unmatched reports to strict subtrees', t => {
+  const { write, run } = fixture(t);
+  write('src/app.ts', '');
+  write('src/other.ts', '');
+  write('app/src/usecase/book/order.input.ts', '');
+  write('app/src/usecase/book/book.test.ts', '');
+  write('app/src/usecases/other.ts', '');
+  write('app/src/api/http/command/extra.ts', '');
+  const result = run({
+    defaultThreshold: 0.9, strictDirs: ['usecase', 'api/http/command'],
+    rules: [
+      { pattern: 'app.ts', required: true },
+      { pattern: 'usecase/{category}/{category}.input.ts', similarity: false },
+    ],
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /MISSING app\.ts/);
+  assert.match(result.stdout, /UNMATCHED usecase\/book\/order.input.ts/);
+  assert.match(result.stdout, /UNMATCHED api\/http\/command\/extra.ts/);
+  assert.match(result.stdout, /STRUCTURE 3/);
+});
+
+test('uses the rule threshold outside strict directories and the default elsewhere', t => {
+  const { write, run } = fixture(t);
+  for (const path of ['app.ts', 'job/book/add.handler.ts']) {
+    write('src/' + path, 'function add(book) { return book.save(); }');
+    write('app/src/' + path, 'function add(book) { return book.create(); }');
+  }
+  const result = run({
+    defaultThreshold: 1, strictDirs: [],
+    rules: [{ pattern: 'app.ts' }, { pattern: 'job/{category}/{name}.handler.ts', threshold: 0.7 }],
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /LOW .* app\.ts/);
+  assert.match(result.stdout, /PASS .* job\/book\/add.handler.ts/);
+});
+
+test('a path-only match satisfies required without an example or score', t => {
+  const { write, run } = fixture(t);
+  write('src/other.ts', '');
+  write('app/src/book/book.input.ts', 'const a = 1;');
+  const result = run({
+    defaultThreshold: 1, strictDirs: [],
+    rules: [{ pattern: '{category}/{category}.input.ts', required: true, similarity: false }],
+  });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /PASS 0  LOW 0  STRUCTURE 0/);
+});
+
+test('rejects invalid thresholds and contradictory rules', t => {
+  const { run } = fixture(t);
+  for (const rule of [{ threshold: 1.1 }, { similarity: false, threshold: 0 }]) {
+    const result = run({ defaultThreshold: 1, strictDirs: [], rules: [{ pattern: 'app.ts', ...rule }] });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /threshold/i);
+  }
 });
