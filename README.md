@@ -195,3 +195,34 @@ export { advanceVersion, VersionSchema } from 'zelt-app-template-kit/version';
 生成された `RepositoryMemory` の `findBy` と `staged` は、同じスコープで stage した行も `ExistingRoom` などの存在確認済みの型で返します。元の `Persistable` は変わらず、新規作成した行はそのまま INSERT できます。
 
 `withScope` 内で `cacheMany` に存在確認済みの行を渡し、`stage` に検証済みの Persistable を渡します。`findBy` は未保存変更、キャッシュの順に検索し、見つからなければ undefined を返します。DB への問い合わせと保存後の `invalidate` は生成された Repository が行います。スコープを抜けると変更とキャッシュは破棄されます。
+
+## テンプレートへの追従チェック
+
+Node.js 24 で `zelt-template-check <template.config.json> <アプリのルート>` を実行します。利用側の peer は `typescript@6.0.3`、`valibot@1.6.0`、`@praha/byethrow@0.13.0` です。このリポジトリからは次のように試せます。
+
+```sh
+pnpm build
+node dist/template-check/cli.js ../template/template.config.json ../app
+```
+
+設定ファイルのあるディレクトリをテンプレートのルートとし、両方のリポジトリの `root` 以下を照合します。次は Usecase だけを持つ小さな構成の例です。
+
+```json
+{
+  "root": "server/src/usecase",
+  "threshold": 0.9,
+  "patterns": [
+    "{category}/{action}.usecase.ts",
+    "{category}/{category}.input.ts",
+    "shared/command-error.ts",
+    "shared/command-transaction.ts"
+  ],
+  "ignore": ["**/*.test.ts"]
+}
+```
+
+- `{name}` はスラッシュを含まない1文字以上に一致します。同じパターンで名前を繰り返すと同じ値が必要です。値はファイル間では共有しません。
+- `ignore` は Node.js の `path.posix.matchesGlob` で判定します。それ以外の各ファイルはちょうど1つのパターンに属する必要があります。全パターンにテンプレートの見本が必要です。アプリに各パターンの実装を必須とはしません。
+- アプリの各ファイルを同じパターンの全見本と比較して、最高点が `threshold` 以上なら PASS です。固定パスも同じ計算です。テンプレート自身を第2引数に指定すると設定の網羅性を検査できます。
+- TypeScript の構文木をノードの種類と入れ子、呼び出したメソッド名の列に変換します。import 宣言、変数名、リテラルの値は比較しません。類似度は 1 から編集距離を長い方の列長で割った値を引きます。両方空なら 1 です。100% でもソースの完全一致や動作の一致は意味しません。
+- 終了コードは全件準拠で 0、アプリ側のパターン不一致・重複・類似度不足・対象なしで 1、設定・見本・読み込みの問題で 2 です。
