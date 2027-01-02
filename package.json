@@ -30,7 +30,8 @@
     "drizzle-metadata": "0.0.1",
     "drizzle-orm": "0.45.4",
     "postgres": "4.3.0",
-    "valibot": "1.6.0"
+    "valibot": "1.6.0",
+    "typescript": "6.0.3"
   },
   "peerDependenciesMeta": {
     "postgres": {
@@ -56,6 +57,9 @@
     },
     "valibot": {
       "optional": true
+    },
+    "typescript": {
+      "optional": true
     }
   },
   "devDependencies": {
@@ -74,5 +78,8 @@
     "typescript": "6.0.3",
     "valibot": "1.6.0"
   },
-  "packageManager": "pnpm@10.26.0"
+  "packageManager": "pnpm@10.26.0",
+  "bin": {
+    "zelt-template-check": "./dist/template-check/cli.js"
+  }
 }
