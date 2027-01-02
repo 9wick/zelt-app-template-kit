@@ -205,24 +205,30 @@ pnpm build
 node dist/template-check/cli.js ../template/template.config.json ../app
 ```
 
-設定ファイルのあるディレクトリをテンプレートのルートとし、両方のリポジトリの `root` 以下を照合します。次は Usecase だけを持つ小さな構成の例です。
+設定ファイルのあるディレクトリをテンプレートのルートとし、両方のリポジトリの `root` 以下を照合します。
 
 ```json
 {
-  "root": "server/src/usecase",
-  "threshold": 0.9,
-  "patterns": [
-    "{category}/{action}.usecase.ts",
-    "{category}/{category}.input.ts",
-    "shared/command-error.ts",
-    "shared/command-transaction.ts"
-  ],
-  "ignore": ["**/*.test.ts"]
+  "root": "server/src",
+  "ignore": ["generated/**", "test/**", "**/*.test.ts"],
+  "defaultThreshold": 0.9,
+  "strictDirs": ["usecase", "api/http/command"],
+  "rules": [
+    { "pattern": "app.ts", "required": true },
+    { "pattern": "infra/db/drizzle.service.ts", "required": true },
+    { "pattern": "job/{category}/{name}.handler.ts", "threshold": 0.7 },
+    { "pattern": "usecase/{category}/{action}.usecase.ts" },
+    { "pattern": "usecase/{category}/{category}.input.ts", "similarity": false }
+  ]
 }
 ```
 
+- 両側で `ignore` に一致するファイルを先に除外します。判定には Node.js の `path.posix.matchesGlob` を使います。
+- `strictDirs` 配下でどのルールにも一致しないファイルは UNMATCHED です。上の例では `api/http/command` 用のルールがないため、配下の全ファイルが該当します。全域を検査するには `["."]`、未定義のファイルをすべて許可するには `[]` を指定します。指定範囲外でも一致したルールは適用し、複数に一致すると AMBIGUOUS です。
 - `{name}` はスラッシュを含まない1文字以上に一致します。同じパターンで名前を繰り返すと同じ値が必要です。値はファイル間では共有しません。
-- `ignore` は Node.js の `path.posix.matchesGlob` で判定します。それ以外の各ファイルはちょうど1つのパターンに属する必要があります。全パターンにテンプレートの見本が必要です。アプリに各パターンの実装を必須とはしません。
-- アプリの各ファイルを同じパターンの全見本と比較して、最高点が `threshold` 以上なら PASS です。固定パスも同じ計算です。テンプレート自身を第2引数に指定すると設定の網羅性を検査できます。
+- `required: true` のルールに一致するファイルがアプリに1件もなければ MISSING です。省略時は任意です。
+- 類似度を検査するルールにはテンプレート側の見本が1件以上必要です。アプリの各ファイルを同じルールの全見本と比較し、最高点が `threshold`（省略時は `defaultThreshold`）以上なら PASS です。しきい値は 0〜1 で指定します。
+- `similarity: false` はパスだけを検査します。見本は不要で、`threshold` は指定できません。PASS・LOW の件数には含めません。
+- 旧形式の `threshold` と `patterns` も引き続き使えます。新形式では `defaultThreshold` と `rules` に移し、`strictDirs` を `["."]` にすると同じ判定になります。
 - TypeScript の構文木をノードの種類と入れ子、呼び出したメソッド名の列に変換します。import 宣言、変数名、リテラルの値は比較しません。類似度は 1 から編集距離を長い方の列長で割った値を引きます。両方空なら 1 です。100% でもソースの完全一致や動作の一致は意味しません。
-- 終了コードは全件準拠で 0、アプリ側のパターン不一致・重複・類似度不足・対象なしで 1、設定・見本・読み込みの問題で 2 です。
+- 終了コードは全件準拠で 0、アプリ側の必須ファイル不足・パターン不一致・重複・類似度不足・対象なしで 1、設定・見本・読み込みの問題で 2 です。
