@@ -1,8 +1,7 @@
 import ts from 'typescript';
 
 // 業務名と値の変更を許容しつつ、呼び出す API と構文の入れ子を比較する。
-export function structure(path: string, source: string): string[] {
-  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
+function structure(root: ts.SourceFile | ts.MethodDeclaration): string[] {
   const tokens: string[] = [];
   function visit(node: ts.Node) {
     if (ts.isImportDeclaration(node)) return;
@@ -13,8 +12,33 @@ export function structure(path: string, source: string): string[] {
     ts.forEachChild(node, visit);
     if (start !== tokens.length) tokens.push(')');
   }
-  ts.forEachChild(file, visit);
+  ts.forEachChild(root, visit);
   return tokens;
+}
+
+type Unit = { path: string; tokens: string[] };
+
+export function comparisonUnits(path: string, source: string, mode: true | 'method' = true): Unit[] {
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
+  if (mode === true) return [{ path, tokens: structure(file) }];
+
+  const methods: Unit[] = [];
+  function collect(node: ts.Node) {
+    if (!ts.isClassLike(node)) {
+      ts.forEachChild(node, collect);
+      return;
+    }
+    const owner = node.name?.text ?? '<anonymous>';
+    for (const member of node.members) {
+      if (!ts.isMethodDeclaration(member) || !member.body) continue;
+      methods.push({
+        path: path + '#' + owner + '.' + member.name.getText(file),
+        tokens: structure(member),
+      });
+    }
+  }
+  ts.forEachChild(file, collect);
+  return methods;
 }
 
 export function similarity(a: readonly string[], b: readonly string[]): number {

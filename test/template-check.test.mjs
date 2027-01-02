@@ -121,3 +121,40 @@ test('rejects invalid thresholds and contradictory rules', t => {
     assert.match(result.stderr, /threshold/i);
   }
 });
+
+const controllers = {
+  defaultThreshold: 0.8, strictDirs: ['.'],
+  rules: [{ pattern: '{name}.controller.ts', similarity: 'method', threshold: 1 }],
+};
+
+test('scores each controller method independently across all examples', t => {
+  const { write, run } = fixture(t);
+  write('src/book.controller.ts', 'class Book { save(book) { return book.save(); } }');
+  write('src/item.controller.ts', 'class Item { get() { return 1; } extra() {} }');
+  const path = 'app/src/order.controller.ts';
+  const start = 'class Order { constructor() {} add(order) { return order.save(); }';
+  write(path, start + '}');
+  const single = run(controllers);
+  assert.equal(single.status, 0, single.stderr + single.stdout);
+  assert.match(single.stdout, /PASS 100\.00% order\.controller\.ts#Order.add → book\.controller\.ts#Book.save/);
+  write(path, start + ' read() { return 2; } remove(order) { return order.delete(); } }');
+  const multiple = run(controllers);
+  assert.equal(multiple.status, 1, multiple.stderr + multiple.stdout);
+  assert.equal(multiple.stdout.split('\n')[0], single.stdout.split('\n')[0]);
+  assert.match(multiple.stdout, /PASS 100\.00% order\.controller\.ts#Order.read → item\.controller\.ts#Item.get/);
+  assert.match(multiple.stdout, /LOW .* order\.controller\.ts#Order.remove/);
+  assert.match(multiple.stdout, /PASS 2  LOW 1  STRUCTURE 0/);
+});
+
+test('reports missing method examples and empty controllers on the appropriate side', t => {
+  const { write, run } = fixture(t);
+  write('src/book.controller.ts', 'abstract class Book { abstract save(): void; }');
+  write('app/src/order.controller.ts', 'class Order { constructor() {} }');
+  const missing = run(controllers);
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /NO_EXAMPLE \{name\}\.controller\.ts/);
+  write('src/book.controller.ts', 'class Book { save() {} }');
+  const empty = run(controllers);
+  assert.equal(empty.status, 1);
+  assert.match(empty.stdout, /NO_METHOD order\.controller\.ts/);
+});
