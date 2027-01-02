@@ -216,6 +216,7 @@ node dist/template-check/cli.js ../template/template.config.json ../app
   "rules": [
     { "pattern": "app.ts", "required": true },
     { "pattern": "infra/db/drizzle.service.ts", "required": true },
+    { "pattern": "api/http/command/{category}.controller.ts", "similarity": "method" },
     { "pattern": "job/{category}/{name}.handler.ts", "threshold": 0.7 },
     { "pattern": "usecase/{category}/{action}.usecase.ts" },
     { "pattern": "usecase/{category}/{category}.input.ts", "similarity": false }
@@ -224,10 +225,13 @@ node dist/template-check/cli.js ../template/template.config.json ../app
 ```
 
 - 両側で `ignore` に一致するファイルを先に除外します。判定には Node.js の `path.posix.matchesGlob` を使います。
-- `strictDirs` 配下でどのルールにも一致しないファイルは UNMATCHED です。上の例では `api/http/command` 用のルールがないため、配下の全ファイルが該当します。全域を検査するには `["."]`、未定義のファイルをすべて許可するには `[]` を指定します。指定範囲外でも一致したルールは適用し、複数に一致すると AMBIGUOUS です。
+- `strictDirs` 配下でどのルールにも一致しないファイルは UNMATCHED です。全域を検査するには `["."]`、未定義のファイルをすべて許可するには `[]` を指定します。指定範囲外でも一致したルールは適用し、複数に一致すると AMBIGUOUS です。
 - `{name}` はスラッシュを含まない1文字以上に一致します。同じパターンで名前を繰り返すと同じ値が必要です。値はファイル間では共有しません。
 - `required: true` のルールに一致するファイルがアプリに1件もなければ MISSING です。省略時は任意です。
-- 類似度を検査するルールにはテンプレート側の見本が1件以上必要です。アプリの各ファイルを同じルールの全見本と比較し、最高点が `threshold`（省略時は `defaultThreshold`）以上なら PASS です。しきい値は 0〜1 で指定します。
+- 類似度を検査するルールにはテンプレート側の見本が1件以上必要です。`similarity` が省略または `true` の場合、アプリの各ファイルを同じルールの全見本と比較し、最高点が `threshold`（省略時は `defaultThreshold`）以上なら PASS です。しきい値は 0〜1 で指定します。
+- `"similarity": "method"` では、アプリの各クラスメソッドを同じルールの全見本メソッドと比較し、最高点で個別に PASS・LOW を判定します。出力は `order.controller.ts#OrderController.add → book.controller.ts#BookController.save` の形式です。クラス内の他のメソッドの数や順序は点数に影響しません。
+  - 対象は実装のあるメソッド宣言で、デコレーター、引数、戻り値の型、本体を含めて比較します。コンストラクター、アクセサー、関数を代入したフィールドは対象外です。
+  - テンプレート側でルール全体に対象がなければ NO_EXAMPLE、アプリ側で一致したファイルに対象がなければ NO_METHOD です。
 - `similarity: false` はパスだけを検査します。見本は不要で、`threshold` は指定できません。PASS・LOW の件数には含めません。
 - 旧形式の `threshold` と `patterns` も引き続き使えます。新形式では `defaultThreshold` と `rules` に移し、`strictDirs` を `["."]` にすると同じ判定になります。
 - TypeScript の構文木をノードの種類と入れ子、呼び出したメソッド名の列に変換します。import 宣言、変数名、リテラルの値は比較しません。類似度は 1 から編集距離を長い方の列長で割った値を引きます。両方空なら 1 です。100% でもソースの完全一致や動作の一致は意味しません。

@@ -1,6 +1,6 @@
 import { Result } from '@praha/byethrow';
 import * as v from 'valibot';
-import { similarity, structure } from './similarity.js';
+import { comparisonUnits, similarity } from './similarity.js';
 
 const relative = v.pipe(v.string(), v.nonEmpty(), v.check(s =>
   !s.startsWith('/') && !s.includes('\\') && !s.split('/').includes('..')));
@@ -11,7 +11,7 @@ const rule = v.pipe(
     pattern,
     required: v.optional(v.boolean()),
     threshold: v.optional(threshold),
-    similarity: v.optional(v.boolean()),
+    similarity: v.optional(v.union([v.boolean(), v.literal('method')])),
   }),
   v.check(r => r.similarity !== false || r.threshold === undefined,
     'threshold cannot be used with similarity: false'),
@@ -62,20 +62,26 @@ function classify(config: Config, paths: string[]) {
 
 export function check(config: Config, template: ReadonlyMap<string, string>, app: ReadonlyMap<string, string>) {
   const references = classify(config, [...template.keys()]);
-  for (const { rule, files } of references.groups) {
-    if (rule.similarity !== false && !files.length) references.issues.push('NO_EXAMPLE ' + rule.pattern);
-  }
+  const examplesByRule = references.groups.map(({ rule, files }) => {
+    const mode = rule.similarity;
+    if (mode === false) return [];
+    const examples = files.flatMap(path => comparisonUnits(path, template.get(path)!, mode));
+    if (!examples.length) references.issues.push('NO_EXAMPLE ' + rule.pattern);
+    return examples;
+  });
   if (references.issues.length) return Result.fail(references.issues);
 
   const { groups, issues } = classify(config, [...app.keys()]);
   const rows = groups.flatMap(({ rule, files }, index) => {
     if (rule.required && !files.length) issues.push('MISSING ' + rule.pattern);
-    if (rule.similarity === false || !files.length) return [];
-    const examples = references.groups[index]!.files.map(path => ({
-      path, tokens: structure(path, template.get(path)!),
-    }));
-    return files.map(path => {
-      const tokens = structure(path, app.get(path)!);
+    const mode = rule.similarity;
+    if (mode === false || !files.length) return [];
+    const examples = examplesByRule[index]!;
+    return files.flatMap(path => {
+      const units = comparisonUnits(path, app.get(path)!, mode);
+      if (!units.length) issues.push('NO_METHOD ' + path);
+      return units;
+    }).map(({ path, tokens }) => {
       const best = examples.map(example => ({
         example: example.path, score: similarity(tokens, example.tokens),
       })).reduce((a, b) => a.score >= b.score ? a : b);
